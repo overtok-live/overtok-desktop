@@ -1,1 +1,1 @@
-On Windows, the app is now called Overtok.exe and plays your sounds itself, so TikTok LIVE Studio's Add audio source › Application › Overtok.exe carries Overtok's sounds to your LIVE (it was silent before: the sounds played from Microsoft Edge WebView2). If you added overtok-desktop.exe there, pick Overtok.exe instead.
+The app now reads the song Spotify is playing on this computer, for the Now playing overlay: its cover, title, artist and how far in. On a Mac, allow Overtok to control Spotify when macOS asks (System Settings › Privacy & Security › Automation).

@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "overtok-desktop"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "cpal",
  "rand 0.8.8",
@@ -2952,6 +2952,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tungstenite",
  "url",
+ "windows",
+ "zbus",
 ]
 
 [[package]]

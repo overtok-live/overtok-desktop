@@ -21,6 +21,8 @@
     "allow-obs-settings",
     "allow-sound-window",
     "allow-sound-window-on",
+    "allow-now-playing-start",
+    "allow-now-playing-stop",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

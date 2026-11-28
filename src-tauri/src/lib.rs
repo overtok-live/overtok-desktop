@@ -5,6 +5,7 @@
 mod app_audio;
 mod channel;
 mod mixer;
+mod now_playing;
 mod obs;
 mod signin;
 mod sound;
@@ -184,6 +185,7 @@ pub fn run() {
         .manage(PendingSignIn::default())
         .manage(Updates::default())
         .manage(obs::ObsSockets::default())
+        .manage(now_playing::NowPlaying::default())
         .manage(app_audio::AppAudio::start())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -238,7 +240,9 @@ pub fn run() {
             obs::obs_settings,
             sound::sound_window,
             sound::sound_window_on,
-            sound::app_audio
+            sound::app_audio,
+            now_playing::now_playing_start,
+            now_playing::now_playing_stop
         ])
         .build(tauri::generate_context!())
         .expect("error while building Overtok")
