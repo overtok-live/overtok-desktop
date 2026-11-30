@@ -14,6 +14,7 @@ mod updater;
 
 use serde::Serialize;
 use std::sync::Mutex;
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -145,6 +146,7 @@ fn first_run(app: &AppHandle) {
 
 fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let channel = app.state::<Channel>().inner().clone();
+    let gate = channel.clone();
     let title = if channel.name == "dev" { "Overtok Dev" } else { "Overtok" };
     let opener = app.clone();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -153,6 +155,18 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(900.0, 620.0)
         .center()
         .background_color(tauri::window::Color(13, 13, 12, 255))
+        // The microphone (voice commands, live subtitles) only for the dashboard's own origin;
+        // the rest is the webview's default.
+        .on_permission_request(move |webview, kind| match kind {
+            PermissionKind::Microphone => {
+                if webview.url().is_ok_and(|url| gate.may_use_microphone(&url)) {
+                    PermissionResponse::Allow
+                } else {
+                    PermissionResponse::Deny
+                }
+            }
+            _ => PermissionResponse::Default,
+        })
         .on_navigation(move |url| {
             if channel.stays_in_window(url) {
                 return true;

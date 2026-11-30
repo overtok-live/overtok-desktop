@@ -41,6 +41,12 @@ impl Channel {
             .unwrap_or_default()
     }
 
+    /// Whether a page at `url` may use the microphone (voice commands, live subtitles): the
+    /// dashboard's own origin only, never the sign-in provider or another overtok.live host.
+    pub fn may_use_microphone(&self, url: &Url) -> bool {
+        url.scheme() == "https" && url.origin().ascii_serialization() == self.app_origin()
+    }
+
     /// Whether the window may go to `url` itself: the dashboard, its sign-in provider (Clerk) and
     /// the app's own pages. Anything else opens in the system browser.
     pub fn stays_in_window(&self, url: &Url) -> bool {
@@ -90,5 +96,17 @@ mod tests {
         assert!(!stays("https://checkout.dodopayments.com/x"));
         assert!(!stays("https://accounts.google.com/o/oauth2"));
         assert!(!stays("http://app.overtok.live/live"));
+    }
+
+    #[test]
+    fn hears_the_microphone_only_on_the_dashboard_itself() {
+        let channel = Channel::for_identifier("live.overtok.desktop", None);
+        let hears = |url: &str| channel.may_use_microphone(&Url::parse(url).unwrap());
+        assert!(hears("https://app.overtok.live/live"));
+        assert!(!hears("https://app.dev.overtok.live/live"));
+        assert!(!hears("https://clerk.overtok.live/v1/client"));
+        assert!(!hears("https://evil.clerk.accounts.dev/x"));
+        assert!(!hears("tauri://localhost/index.html"));
+        assert!(!hears("http://app.overtok.live/live"));
     }
 }

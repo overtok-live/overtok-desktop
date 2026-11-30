@@ -4,5 +4,7 @@
 <dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Overtok reads what Spotify is playing to show it on your stream.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Overtok listens for your voice commands and live subtitles while you're LIVE.</string>
 </dict>
 </plist>

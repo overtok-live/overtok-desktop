@@ -1,1 +1,1 @@
-The app now reads the song Spotify is playing on this computer, for the Now playing overlay: its cover, title, artist and how far in. On a Mac, allow Overtok to control Spotify when macOS asks (System Settings › Privacy & Security › Automation).
+The app can now use your microphone, for voice commands on the Deck and Live subtitles. On a Mac, allow Overtok to use the microphone when macOS asks (System Settings › Privacy & Security › Microphone).
