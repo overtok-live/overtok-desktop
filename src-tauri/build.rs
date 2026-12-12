@@ -19,6 +19,7 @@ fn main() {
             "app_audio",
             "now_playing_start",
             "now_playing_stop",
+            "camera_window",
         ]),
     ))
     .expect("failed to run the Tauri build script");

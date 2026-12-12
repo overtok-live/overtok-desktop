@@ -1,1 +1,1 @@
-The app can now use your microphone, for voice commands on the Deck and Live subtitles. On a Mac, allow Overtok to use the microphone when macOS asks (System Settings › Privacy & Security › Microphone).
+The app can now open a camera window: your webcam with Overtok's camera effects, for OBS or LIVE Studio to show in place of your webcam. On a Mac, allow Overtok to use the camera when macOS asks (System Settings › Privacy & Security › Camera).

@@ -3,6 +3,7 @@
 //! below; the capabilities let only its own origin do so.
 
 mod app_audio;
+mod camera;
 mod channel;
 mod mixer;
 mod now_playing;
@@ -14,7 +15,7 @@ mod updater;
 
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::webview::{PermissionKind, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -149,6 +150,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let gate = channel.clone();
     let title = if channel.name == "dev" { "Overtok Dev" } else { "Overtok" };
     let opener = app.clone();
+    let popups = app.clone();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(title)
         .inner_size(1360.0, 880.0)
@@ -176,6 +178,14 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
                 let _ = opener.opener().open_url(url.as_str(), None::<&str>);
             }
             false
+        })
+        // A new tab or window (`target="_blank"`, `window.open`): the window has no tabs, so an
+        // https page goes to the system browser and nothing opens in the app.
+        .on_new_window(move |url, _features| {
+            if url.scheme() == "https" {
+                let _ = popups.opener().open_url(url.as_str(), None::<&str>);
+            }
+            NewWindowResponse::Deny
         })
         .build()?;
     Ok(())
@@ -233,6 +243,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The camera window closes for real, so the camera is let go.
+            if window.label() == camera::LABEL {
+                return;
+            }
             // Closing the window keeps Overtok in the tray.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -256,7 +270,8 @@ pub fn run() {
             sound::sound_window_on,
             sound::app_audio,
             now_playing::now_playing_start,
-            now_playing::now_playing_stop
+            now_playing::now_playing_stop,
+            camera::camera_window
         ])
         .build(tauri::generate_context!())
         .expect("error while building Overtok")

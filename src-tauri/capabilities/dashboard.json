@@ -23,6 +23,7 @@
     "allow-sound-window-on",
     "allow-now-playing-start",
     "allow-now-playing-stop",
+    "allow-camera-window",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
