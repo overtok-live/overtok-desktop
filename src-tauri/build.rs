@@ -19,6 +19,10 @@ fn main() {
             "app_audio",
             "now_playing_start",
             "now_playing_stop",
+            "play_light_sequence",
+            "light_sync",
+            "set_light_sync",
+            "set_light_sync_colors",
             "camera_window",
         ]),
     ))

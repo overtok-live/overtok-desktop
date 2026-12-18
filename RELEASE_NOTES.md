@@ -1,1 +1,1 @@
-The app can now open a camera window: your webcam with Overtok's camera effects, for OBS or LIVE Studio to show in place of your webcam. On a Mac, allow Overtok to use the camera when macOS asks (System Settings › Privacy & Security › Camera).
+Your Govee lights can follow the music on your PC (Windows): turn on Sync lights to PC audio in Smart lights, pick up to five beat colours, and Flash, Alternate and Rainbow can play at 2× or 3×. In Govee Home, turn on LAN Control for each light, and keep the lights on the same network as your PC.

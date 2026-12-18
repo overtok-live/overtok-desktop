@@ -23,6 +23,10 @@
     "allow-sound-window-on",
     "allow-now-playing-start",
     "allow-now-playing-stop",
+    "allow-play-light-sequence",
+    "allow-light-sync",
+    "allow-set-light-sync",
+    "allow-set-light-sync-colors",
     "allow-camera-window",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

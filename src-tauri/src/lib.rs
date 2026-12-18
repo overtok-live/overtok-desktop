@@ -5,6 +5,7 @@
 mod app_audio;
 mod camera;
 mod channel;
+mod light_sync;
 mod mixer;
 mod now_playing;
 mod obs;
@@ -151,7 +152,13 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let title = if channel.name == "dev" { "Overtok Dev" } else { "Overtok" };
     let opener = app.clone();
     let popups = app.clone();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    // The in-app camera feeds a browser source while OBS or LIVE Studio covers the dashboard.
+    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    if cfg!(windows) {
+        builder = builder.additional_browser_args(camera::KEEP_DRAWING);
+    }
+    builder
         .title(title)
         .inner_size(1360.0, 880.0)
         .min_inner_size(900.0, 620.0)
@@ -168,6 +175,11 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             _ => PermissionResponse::Default,
+        })
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                window.state::<light_sync::LightSync>().stop();
+            }
         })
         .on_navigation(move |url| {
             if channel.stays_in_window(url) {
@@ -207,6 +219,7 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .manage(PendingSignIn::default())
+        .manage(light_sync::LightSync::default())
         .manage(Updates::default())
         .manage(obs::ObsSockets::default())
         .manage(now_playing::NowPlaying::default())
@@ -243,8 +256,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // The camera window closes for real, so the camera is let go.
+            // The camera window closes for real, so the camera is let go; minimised, it goes behind
+            // the other windows instead.
             if window.label() == camera::LABEL {
+                camera::on_window_event(window, event);
                 return;
             }
             // Closing the window keeps Overtok in the tray.
@@ -271,11 +286,18 @@ pub fn run() {
             sound::app_audio,
             now_playing::now_playing_start,
             now_playing::now_playing_stop,
+            light_sync::play_light_sequence,
+            light_sync::light_sync,
+            light_sync::set_light_sync,
+            light_sync::set_light_sync_colors,
             camera::camera_window
         ])
         .build(tauri::generate_context!())
         .expect("error while building Overtok")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<light_sync::LightSync>().stop();
+            }
             // macOS: a click on the Dock icon (or opening the app again) while the window is
             // hidden in the tray brings it back.
             #[cfg(target_os = "macos")]
