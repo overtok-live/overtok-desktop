@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(windows, all(test, target_os = "macos")))]
+#[cfg(any(windows, target_os = "macos"))]
 mod capture;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod lan;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Debug)]
@@ -145,9 +145,9 @@ pub async fn set_light_sync(
     }
     stop(&mut current);
     if !lights.is_empty() && (audio || speed > 1) {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         return Err(());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let status = Arc::new(Mutex::new(Status {
                 phase: "searching",
@@ -204,8 +204,7 @@ pub fn set_light_sync_colors(
     Ok(snapshot(&current))
 }
 
-#[cfg(any(windows, all(test, target_os = "macos")))]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos"))]
 fn run(
     lights: &[Light],
     cancel: std::sync::mpsc::Receiver<()>,

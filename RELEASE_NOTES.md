@@ -1,1 +1,1 @@
-Your Govee lights can follow the music on your PC (Windows): turn on Sync lights to PC audio in Smart lights, pick up to five beat colours, and Flash, Alternate and Rainbow can play at 2× or 3×. In Govee Home, turn on LAN Control for each light, and keep the lights on the same network as your PC.
+Your Govee lights can follow the music on your Mac too: turn on Sync lights to PC audio in Smart lights (macOS 14.6 or later), and Flash, Alternate and Rainbow can play at 2× or 3×. The first time, allow Overtok to record system audio and to find devices on your local network.

@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Overtok listens to your Mac's sound so your lights can follow the music. The sound stays on your Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Overtok finds and controls your Govee lights on your network.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Overtok reads what Spotify is playing to show it on your stream.</string>
 	<key>NSCameraUsageDescription</key>

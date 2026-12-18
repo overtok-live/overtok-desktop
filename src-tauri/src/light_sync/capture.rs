@@ -1,4 +1,6 @@
-//! WASAPI loopback: build an input stream on the default *output* endpoint.
+//! Loopback: build an input stream on the default *output* device. Windows hears it through
+//! WASAPI; macOS through a Core Audio process tap (cpal's loopback, macOS 14.6 and later, after the
+//! streamer allows Overtok to record system audio).
 //! Measure energy in 10 ms windows, independent of callback size and channel count.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -43,12 +45,28 @@ pub struct Input {
 impl Input {
     pub fn open() -> Option<Self> {
         let device = cpal::default_host().default_output_device()?;
+        #[cfg(target_os = "macos")]
+        if !mac::tappable(&device) {
+            return None;
+        }
+        // macOS asks to record system audio on the first tap and fails that tap even when the
+        // streamer allows it, so a Mac tries once more right after the answer.
+        Self::start(&device).or_else(|| {
+            if cfg!(target_os = "macos") {
+                Self::start(&device)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn start(device: &Device) -> Option<Self> {
         let supported = device.default_output_config().ok()?;
         let flags = Arc::new(AtomicU8::new(0));
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => build::<f32>(&device, supported.into(), &flags),
-            SampleFormat::I16 => build::<i16>(&device, supported.into(), &flags),
-            SampleFormat::I32 => build::<i32>(&device, supported.into(), &flags),
+            SampleFormat::F32 => build::<f32>(device, supported.into(), &flags),
+            SampleFormat::I16 => build::<i16>(device, supported.into(), &flags),
+            SampleFormat::I32 => build::<i32>(device, supported.into(), &flags),
             _ => None,
         }?;
         stream.play().ok()?;
@@ -106,6 +124,46 @@ where
             None,
         )
         .ok()
+}
+
+/// cpal opens a Mac output device's microphone instead of a tap when the device can also record
+/// (AirPods, a headset, most audio interfaces), and the tap's API is missing before macOS 14.6.
+#[cfg(target_os = "macos")]
+mod mac {
+    use cpal::traits::DeviceTrait;
+
+    pub fn tappable(device: &cpal::Device) -> bool {
+        !device.supports_input() && version().is_some_and(|v| super::taps_on(&v))
+    }
+
+    fn version() -> Option<String> {
+        let out = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout).ok()
+    }
+}
+
+/// Whether a macOS version ("14.6", "26.5.2") has the process taps cpal records output with.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn taps_on(version: &str) -> bool {
+    let mut parts = version.trim().split('.').map(|p| p.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten().unwrap_or(0)) {
+        (Some(major), minor) => (major, minor) >= (14, 6),
+        _ => false,
+    }
+}
+
+#[test]
+fn taps_from_macos_14_6() {
+    assert!(taps_on("14.6"));
+    assert!(taps_on("15.0.1"));
+    assert!(taps_on("26.5.2\n"));
+    assert!(!taps_on("14.5"));
+    assert!(!taps_on("13.7.2"));
+    assert!(!taps_on("11"));
+    assert!(!taps_on(""));
 }
 
 #[test]

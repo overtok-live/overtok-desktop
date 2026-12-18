@@ -1,4 +1,10 @@
 fn main() {
+    // Light sync's Core Audio process tap (cpal's loopback) needs macOS 14.2, the app runs from 11:
+    // weak links leave the missing functions null on older Macs, where capture.rs never calls
+    // them, instead of dyld refusing to open the app.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
+    }
     // The commands the dashboard may call, as permissions the capabilities grant by name.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
