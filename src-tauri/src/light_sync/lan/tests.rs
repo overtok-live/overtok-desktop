@@ -182,3 +182,48 @@ fn beats_take_turns_through_the_streamers_colours_and_follow_a_shorter_list() {
         .collect();
     assert_eq!(painted.first(), Some(&json!({"r":0,"g":255,"b":0})));
 }
+
+#[test]
+fn two_lamps_follow_their_own_colours_and_resume_after_a_reaction() {
+    let (mut room, fake, light, now) = test_room();
+    let (mut other, second, _, _) = test_room();
+    let mut lamp = other.lamps.pop().unwrap();
+    lamp.light.device = "CC".into();
+    let lights = vec![light, lamp.light.clone()];
+    room.lamps.push(lamp);
+    let profiles = serde_json::from_value::<Vec<super::super::Profile>>(json!([
+        {"mode":"fixed","colors":[255],"brightness":70,"rate":50},
+        {"mode":"frequency","colors":[1,2,3],"brightness":80,"rate":10}
+    ]))
+    .unwrap();
+    room.configure(&profiles).unwrap();
+    assert_eq!(receive(&fake).unwrap().1["data"]["color"]["b"], 255);
+    assert_eq!(receive(&fake).unwrap().1["data"]["value"], 70);
+    room.react(&BEAT_COLORS, 1, 2).unwrap();
+    assert_eq!(receive(&second).unwrap().1["data"]["color"]["b"], 3);
+    room.start(
+        Job {
+            lights,
+            frames: vec![Some(9), Some(10)],
+            step_ms: None,
+            levels: None,
+            strobe: false,
+        },
+        now,
+    );
+    for ms in [0, 120, 240] {
+        room.tick(now + Duration::from_millis(ms), 1).unwrap();
+    }
+    assert!(room.lamps[0].playing.is_none());
+    assert!(room.lamps[1].playing.is_some());
+    for b in [9, 10, 255] {
+        assert_eq!(receive(&fake).unwrap().1["data"]["color"]["b"], b);
+    }
+    room.react(&BEAT_COLORS, 0, 1).unwrap();
+    for ms in [600, 1200] {
+        room.tick(now + Duration::from_millis(ms), 1).unwrap();
+    }
+    for b in [9, 10, 2] {
+        assert_eq!(receive(&second).unwrap().1["data"]["color"]["b"], b);
+    }
+}

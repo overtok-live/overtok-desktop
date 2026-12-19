@@ -1,6 +1,6 @@
 //! Govee LAN API. Discover by SKU + device, never take a destination from the dashboard.
 //! Snapshot every selected lamp before touching any. A partial match changes nothing.
-use super::Light;
+use super::{Light, Mode, Profile};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -35,6 +35,9 @@ struct Playback {
 }
 
 struct Lamp {
+    profile: Option<Profile>,
+    base: Option<u32>,
+    beat: usize,
     light: Light,
     playing: Option<Playback>,
     dirty: bool,
@@ -57,6 +60,9 @@ impl Lamp {
     fn new(address: SocketAddr, light: Light) -> Self {
         Self {
             light,
+            profile: None,
+            base: None,
+            beat: 0,
             address,
             playing: None,
             dirty: false,
@@ -102,14 +108,30 @@ impl Lamp {
         self.dirty = false;
     }
 
+    fn resume(&mut self, socket: &UdpSocket) -> Option<()> {
+        if let Some(rgb) = self.base {
+            self.wake(socket)?;
+            let [_, r, g, b] = rgb.to_be_bytes();
+            paint(socket, self.address, Color { r, g, b }, 0)?;
+            if let Some(p) = self.profile.as_ref().filter(|p| p.mode == Mode::Fixed) {
+                self.brightness(socket, p.brightness)?;
+            } else if self.brightness_changed {
+                self.brightness(socket, self.original?.brightness)?;
+                self.brightness_changed = false;
+            }
+        } else {
+            self.restore(socket);
+        }
+        Some(())
+    }
+
     fn tick(&mut self, socket: &UdpSocket, now: Instant, interval: Duration) -> Option<()> {
         let Some(mut play) = self.playing.take() else {
             return Some(());
         };
         if now >= play.next {
             let Some(frame) = play.steps.pop_front() else {
-                self.restore(socket);
-                return Some(());
+                return self.resume(socket);
             };
             self.wake(socket)?;
             let old = self.original?;
@@ -124,7 +146,9 @@ impl Lamp {
                     play.shown = Some(dimmed(rgb, levels.peak));
                 } else {
                     play.shown = Some(format!("#{rgb:06x}"));
-                    if self.brightness_changed {
+                    if self.brightness_changed
+                        && !self.profile.as_ref().is_some_and(|p| p.mode == Mode::Fixed)
+                    {
                         self.brightness(socket, old.brightness)?;
                         self.brightness_changed = false;
                     }
@@ -251,19 +275,69 @@ impl Room {
         None
     }
 
-    /// Paints the next of the streamer's beat colours (never empty, checked when they're set).
+    pub fn configure(&mut self, profiles: &[Profile]) -> Option<()> {
+        for (lamp, p) in self.lamps.iter_mut().zip(profiles) {
+            if lamp.profile.as_ref() == Some(p) {
+                continue;
+            }
+            let old = lamp.profile.replace(p.clone());
+            if old.as_ref().is_some_and(|o| {
+                o.mode == p.mode
+                    && o.colors == p.colors
+                    && (p.mode != Mode::Fixed || o.brightness == p.brightness)
+            }) {
+                continue;
+            }
+            lamp.beat = 0;
+            if p.audio() && old.is_some_and(|o| o.audio()) {
+                continue;
+            }
+            lamp.base = (p.mode == Mode::Fixed).then_some(p.colors[0]);
+            if lamp.playing.is_none() {
+                lamp.resume(&self.socket)?;
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(test)]
     pub fn beat(&mut self, colors: &[u32]) -> Option<String> {
+        self.react(colors, 0, 0)
+    }
+
+    /// Paints the next of the streamer's beat colours (never empty, checked when they're set).
+    pub fn react(&mut self, colors: &[u32], level: usize, band: usize) -> Option<String> {
         let rgb = colors[self.next % colors.len()];
         self.next = (self.next % colors.len() + 1) % colors.len();
-        let [_, r, g, b] = rgb.to_be_bytes();
+        let mut shown = None;
         for lamp in &mut self.lamps {
+            if let Some(p) = &lamp.profile {
+                let index = match p.mode {
+                    Mode::Keep | Mode::Fixed => continue,
+                    Mode::Sequence => {
+                        let i = lamp.beat;
+                        lamp.beat = (i + 1) % p.colors.len();
+                        i
+                    }
+                    Mode::Intensity => level,
+                    Mode::Frequency => band,
+                };
+                let c = *p.colors.get(index)?;
+                lamp.base = Some(c);
+                shown.get_or_insert(c);
+                if lamp.playing.is_none() {
+                    lamp.resume(&self.socket)?;
+                }
+                continue;
+            }
+            let [_, r, g, b] = rgb.to_be_bytes();
             if lamp.playing.is_some() {
                 continue;
             }
             lamp.wake(&self.socket)?;
             paint(&self.socket, lamp.address, Color { r, g, b }, 0)?;
         }
-        Some(format!("#{r:02x}{g:02x}{b:02x}"))
+        Some(format!("#{:06x}", shown.unwrap_or(rgb)))
     }
 
     pub fn check(&mut self) -> Option<()> {
@@ -301,6 +375,10 @@ impl Room {
 
     pub fn restore(&mut self) {
         for lamp in &mut self.lamps {
+            if lamp.profile.as_ref().is_some_and(|p| !p.audio()) {
+                continue;
+            }
+            lamp.base = None;
             if lamp.playing.is_none() {
                 lamp.restore(&self.socket);
             }
@@ -325,6 +403,18 @@ impl Room {
                 });
             }
         }
+    }
+
+    pub fn shades(&self) -> Vec<Option<String>> {
+        self.lamps
+            .iter()
+            .map(|l| {
+                l.playing
+                    .as_ref()
+                    .and_then(|p| p.shown.clone())
+                    .or_else(|| l.base.map(|c| format!("#{c:06x}")))
+            })
+            .collect()
     }
 
     pub fn shown(&self) -> Option<&str> {
@@ -352,7 +442,10 @@ impl Room {
     pub fn tick(&mut self, now: Instant, speed: u8) -> Option<()> {
         let interval = Duration::from_millis(600 / u64::from(speed.clamp(1, 3)));
         for lamp in &mut self.lamps {
-            lamp.tick(&self.socket, now, interval)?;
+            let pace = lamp.profile.as_ref().map_or(interval, |p| {
+                Duration::from_millis(6000 / u64::from(p.rate))
+            });
+            lamp.tick(&self.socket, now, pace)?;
         }
         Some(())
     }

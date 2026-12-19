@@ -14,8 +14,47 @@ pub struct Light {
     device: String,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Keep,
+    Fixed,
+    Sequence,
+    Intensity,
+    Frequency,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Profile {
+    mode: Mode,
+    colors: Vec<u32>,
+    brightness: u8,
+    // Tenths of normal speed.
+    rate: u8,
+}
+impl Profile {
+    fn audio(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Sequence | Mode::Intensity | Mode::Frequency
+        )
+    }
+    fn valid(&self) -> bool {
+        (10..=50).contains(&self.rate)
+            && (1..=100).contains(&self.brightness)
+            && valid_colors(&self.colors)
+            && match self.mode {
+                Mode::Frequency | Mode::Intensity => self.colors.len() == 3,
+                Mode::Fixed | Mode::Keep => self.colors.len() == 1,
+                Mode::Sequence => true,
+            }
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct Status {
+    profiles: Vec<Profile>,
+    shades: Vec<Option<String>>,
     phase: &'static str,
     lights: Vec<Light>,
     color: Option<String>,
@@ -73,7 +112,7 @@ pub fn play_light_sequence(state: tauri::State<LightSync>, job: Job) -> bool {
         return false;
     };
     let status = session.status.lock().unwrap();
-    status.speed > 1
+    (status.speed > 1 || !status.profiles.is_empty())
         && matches!(status.phase, "waiting" | "playing" | "ready" | "effect")
         && job.lights.iter().all(|light| status.lights.contains(light))
         && session.jobs.try_send(job).is_ok()
@@ -108,6 +147,8 @@ fn snapshot(current: &Option<Session>) -> Status {
         Some(session) => session.status.lock().unwrap().clone(),
         None => Status {
             phase: "off",
+            profiles: vec![],
+            shades: vec![],
             color: None,
             speed: 1,
             audio: false,
@@ -129,28 +170,50 @@ pub async fn set_light_sync(
     speed: Option<u8>,
     audio: Option<bool>,
     colors: Option<Vec<u32>>,
+    profiles: Option<Vec<Profile>>,
 ) -> Result<Status, ()> {
     let mut current = state.0.lock().unwrap();
     let speed = speed.unwrap_or(1);
-    let audio = audio.unwrap_or(true);
+    let profiles = profiles.unwrap_or_default();
+    let audio = if profiles.is_empty() {
+        audio.unwrap_or(true)
+    } else {
+        profiles.iter().any(Profile::audio)
+    };
     let colors = colors.unwrap_or_else(|| BEAT_COLORS.to_vec());
     if !(1..=3).contains(&speed)
         || !valid_colors(&colors)
         || lights.len() > 5
+        || (!profiles.is_empty()
+            && (profiles.len() != lights.len() || !profiles.iter().all(Profile::valid)))
         || lights.iter().any(|l| {
             l.sku.is_empty() || l.device.is_empty() || l.sku.len() > 32 || l.device.len() > 64
         })
     {
         return Err(());
     }
+    // Editing a palette or dragging a slider must not restart discovery or interrupt playback.
+    if let Some(session) = current.as_ref().filter(|_| !profiles.is_empty()) {
+        let mut status = session.status.lock().unwrap();
+        if !status.profiles.is_empty()
+            && status.lights == lights
+            && status.audio == audio
+            && !matches!(status.phase, "audio" | "missing")
+        {
+            status.profiles = profiles;
+            return Ok(status.clone());
+        }
+    }
     stop(&mut current);
-    if !lights.is_empty() && (audio || speed > 1) {
+    if !lights.is_empty() && (audio || speed > 1 || !profiles.is_empty()) {
         #[cfg(not(any(windows, target_os = "macos")))]
         return Err(());
         #[cfg(any(windows, target_os = "macos"))]
         {
             let status = Arc::new(Mutex::new(Status {
                 phase: "searching",
+                shades: vec![],
+                profiles,
                 speed,
                 audio,
                 color: None,
@@ -167,10 +230,13 @@ pub async fn set_light_sync(
                         if status.color.as_deref() != color {
                             status.color = color.map(str::to_owned);
                         }
+                        if matches!(phase, "missing" | "audio") {
+                            status.shades.clear();
+                        }
                         status.phase = phase;
                     };
-                    let colors = || shared.lock().unwrap().colors.clone();
-                    if let Err(phase) = run(&lights, rx, queue, speed, audio, &update, &colors) {
+
+                    if let Err(phase) = run(&lights, rx, queue, speed, audio, &update, &shared) {
                         update(phase, None);
                     }
                 })
@@ -212,7 +278,7 @@ fn run(
     speed: u8,
     audio: bool,
     update: &dyn Fn(&'static str, Option<&str>),
-    colors: &dyn Fn() -> Vec<u32>,
+    shared: &Mutex<Status>,
 ) -> Result<(), &'static str> {
     use std::time::{Duration, Instant};
     let mut room = lan::Room::find(lights, &cancel).ok_or("missing")?;
@@ -228,6 +294,10 @@ fn run(
     update(idle, None);
     loop {
         let now = Instant::now();
+        {
+            let state = shared.lock().unwrap();
+            room.configure(&state.profiles).ok_or("missing")?;
+        }
         for job in jobs.try_iter().take(8) {
             room.start(job, now);
         }
@@ -243,13 +313,20 @@ fn run(
             if sound {
                 heard = Some(now);
             }
-            if beat || (sound && color.is_none()) {
-                color = Some(room.beat(&colors()).ok_or("missing")?);
+            if let Some((level, band)) = beat {
+                let colors = shared.lock().unwrap().colors.clone();
+                color = Some(room.react(&colors, level, band).ok_or("missing")?);
             }
             if heard.is_some_and(|t: Instant| t.elapsed() > Duration::from_secs(2)) {
                 room.restore();
                 heard = None;
                 color = None;
+            }
+        }
+        {
+            let mut status = shared.lock().unwrap();
+            if !status.profiles.is_empty() {
+                status.shades = room.shades();
             }
         }
         if room.busy() {
