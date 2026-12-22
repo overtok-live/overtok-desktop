@@ -303,6 +303,7 @@ pub fn run() {
             live_studio::live_studio_status,
             live_studio::live_studio_set_up,
             live_studio::live_studio_undo,
+            live_studio::live_studio_cancel,
             live_studio::report::live_studio_report,
             game_frames::game_frames_start,
             game_frames::game_frames_box,

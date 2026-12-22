@@ -11,6 +11,8 @@
 //! (`start`), the only time its file can be.
 
 use super::scene::{self, Link};
+#[cfg(any(windows, test))]
+use super::{keep_copy, read_doc, write_file};
 use serde_json::{json, Value};
 
 /// A page's or a room's sides, in LIVE Studio's window units (CSS pixels).
@@ -129,6 +131,7 @@ fn is_turned(url: &str) -> bool {
 
 /// Gives every Overtok scene and game Link the shape this room wants, where it is and as big as it
 /// is. Only a whole page at its own shape: another size, a crop or a stretch is the streamer's.
+/// A page left lying on its side by an edit in LIVE Studio (`broken`) fills the canvas again.
 /// Returns how many changed.
 pub fn refit(doc: &mut Value, room: Option<Size>) -> usize {
     let mut changed = 0;
@@ -141,6 +144,19 @@ pub fn refit(doc: &mut Value, room: Option<Size>) -> usize {
     changed
 }
 
+/// A Link this app laid down that somebody has half changed since: another link pasted over it, or
+/// 1080 × 1920 typed in, or its turn put back to 0. Viewers see the overlays lying on their side,
+/// which nobody wants, so it's no choice to keep. `lying` and `standing`: the shape its sides have.
+fn broken(url: &str, angle: f64, (lying, standing): (bool, bool), locked: bool) -> bool {
+    let on_side = (angle - 90.0).abs() < 0.5;
+    if is_turned(url) {
+        return !(lying && on_side);
+    }
+    // An upright page in a source on its side; one with its own shape only where it's locked, as a
+    // setup leaves it (to turn a source by hand is to unlock it first).
+    on_side && (lying || (standing && locked))
+}
+
 fn refitted(source: &Value, page: Size, room: Option<Size>) -> Option<Value> {
     let payload = source.get("payload")?;
     let transform = source.get("transform")?;
@@ -148,54 +164,65 @@ fn refitted(source: &Value, page: Size, room: Option<Size>) -> Option<Value> {
     Link::of(url)?;
     let number = |of: &Value, name: &str| of.get(name).and_then(Value::as_f64);
     let on = |of: &Value, name: &str| of.get(name).and_then(Value::as_bool) == Some(true);
-    let now = Shape {
-        cx: number(payload, "cx")?,
-        cy: number(payload, "cy")?,
-        turned: is_turned(url),
-    };
-    let want = Shape::of(page, room);
+    let (cx, cy) = (number(payload, "cx")?, number(payload, "cy")?);
     let angle = number(transform, "rotateAngle").unwrap_or(0.0);
     let (scale, scale_y) = (number(transform, "scaleX")?, number(transform, "scaleY")?);
-    let (w, h) = now.upright((now.cx, now.cy));
     let cropped = source
         .get("clip")
         .and_then(Value::as_object)
         .is_some_and(|clip| clip.values().any(|side| side.as_f64() != Some(0.0)));
-    let ours = on(payload, "enableCustomResolution")
-        && near(w * page.1, h * page.0)
-        && (angle - if now.turned { 90.0 } else { 0.0 }).abs() < 0.5
+    let plain = on(payload, "enableCustomResolution")
         && scale > 0.0
         && near(scale, scale_y)
         && !on(transform, "flipH")
         && !on(transform, "flipV")
         && !cropped;
-    if !ours || now == want {
+    if !plain {
         return None;
     }
     let canvas = (
         number(transform, "preview_cx").filter(|side| *side > 0.0)?,
         number(transform, "preview_cy").filter(|side| *side > 0.0)?,
     );
-    let (w, h) = (w * scale, h * scale);
     let mut area = Area {
-        x: number(transform, "translateX")? + (now.cx * scale - w) / 2.0,
-        y: number(transform, "translateY")? + (now.cy * scale - h) / 2.0,
-        w,
-        h,
+        x: 0.0,
+        y: 0.0,
+        w: canvas.0,
+        h: canvas.1,
     };
-    // Over the whole canvas, give or take rounding: over the whole canvas.
-    let aside = |at: f64, side: f64| at.abs() <= side * NEAR;
-    if near(area.w, canvas.0)
-        && near(area.h, canvas.1)
-        && aside(area.x, canvas.0)
-        && aside(area.y, canvas.1)
-    {
-        area = Area {
-            x: 0.0,
-            y: 0.0,
-            w: canvas.0,
-            h: canvas.1,
+    let want = Shape::of(page, room);
+    let shapes = (
+        near(cx * page.0, cy * page.1),
+        near(cx * page.1, cy * page.0),
+    );
+    if !broken(url, angle, shapes, on(source, "lock")) {
+        let now = Shape {
+            cx,
+            cy,
+            turned: is_turned(url),
         };
+        let (w, h) = now.upright((cx, cy));
+        let ours = near(w * page.1, h * page.0)
+            && (angle - if now.turned { 90.0 } else { 0.0 }).abs() < 0.5;
+        if !ours || now == want {
+            return None;
+        }
+        let (w, h) = (w * scale, h * scale);
+        let at = Area {
+            x: number(transform, "translateX")? + (cx * scale - w) / 2.0,
+            y: number(transform, "translateY")? + (cy * scale - h) / 2.0,
+            w,
+            h,
+        };
+        // Over the whole canvas, give or take rounding: over the whole canvas.
+        let aside = |at: f64, side: f64| at.abs() <= side * NEAR;
+        if !(near(at.w, canvas.0)
+            && near(at.h, canvas.1)
+            && aside(at.x, canvas.0)
+            && aside(at.y, canvas.1))
+        {
+            area = at;
+        }
     }
     let mut next = source.clone();
     next["transform"] = want.place(area, canvas);
@@ -204,6 +231,74 @@ fn refitted(source: &Value, page: Size, room: Option<Size>) -> Option<Value> {
     next["payload"]["cx"] = json!(want.cx);
     next["payload"]["cy"] = json!(want.cy);
     Some(next)
+}
+
+/// What the watch has looked at. A look that fails (LIVE Studio's file still held by something) is
+/// tried again, but not for ever: each try reads and writes the whole file.
+#[cfg(any(windows, test))]
+struct Looks<Seen> {
+    settled: Option<Seen>,
+    /// The last look that failed, and how many did at the same file.
+    failed: Option<(Seen, u8)>,
+}
+
+#[cfg(any(windows, test))]
+impl<Seen: PartialEq + Copy> Looks<Seen> {
+    const TRIES: u8 = 5;
+
+    const fn new() -> Self {
+        Looks {
+            settled: None,
+            failed: None,
+        }
+    }
+
+    /// Whether there's anything new to look at.
+    fn due(&self, now: Seen) -> bool {
+        self.settled != Some(now)
+    }
+
+    /// How many looks at what's there now have failed.
+    fn failures(&self, now: Seen) -> u8 {
+        self.failed
+            .map_or(0, |(at, times)| if at == now { times } else { 0 })
+    }
+
+    /// Nothing more to do until something changes.
+    fn settle(&mut self, now: Option<Seen>) {
+        *self = Looks {
+            settled: now,
+            failed: None,
+        };
+    }
+
+    fn fail(&mut self, now: Seen) {
+        let times = self.failures(now) + 1;
+        if times < Self::TRIES {
+            self.failed = Some((now, times));
+        } else {
+            self.settle(Some(now));
+        }
+    }
+}
+
+/// Fits the Links in LIVE Studio's `file`, a copy of it in `copies` first (none on a second try at
+/// the same file). A file with nothing to fit isn't written.
+#[cfg(any(windows, test))]
+fn fit_file(
+    file: &std::path::Path,
+    copies: Option<&std::path::Path>,
+    room: Option<Size>,
+) -> Result<(), String> {
+    let before = read_doc(file)?;
+    let mut doc = before.clone();
+    if !scene::known_shape(&doc) || refit(&mut doc, room) == 0 {
+        return Ok(());
+    }
+    if let Some(copies) = copies {
+        keep_copy(copies, &before)?;
+    }
+    write_file(file, &doc)
 }
 
 /// The room a window LIVE Studio opens has: the main monitor's work area on Windows, where windows
@@ -217,10 +312,8 @@ pub fn room() -> Option<Size> {
 
 #[cfg(windows)]
 mod watch {
-    use super::{refit, Size};
-    use crate::live_studio::{
-        backups_dir, data_file, keep_copy, one_at_a_time, read_doc, running, scene, write_file,
-    };
+    use super::{fit_file, Looks, Size};
+    use crate::live_studio::{backups_dir, data_file, one_at_a_time, running};
     use std::path::Path;
     use std::time::{Duration, SystemTime};
     use tauri::AppHandle;
@@ -268,49 +361,44 @@ mod watch {
         let _ = std::thread::Builder::new()
             .name("live-studio-fit".into())
             .spawn(move || {
-                let mut settled = None;
+                let mut looks = Looks::new();
                 loop {
                     if !running() {
-                        look(&app, &mut settled);
+                        look(&app, &mut looks);
                     }
                     std::thread::sleep(EVERY);
                 }
             });
     }
 
-    /// The file and the room at the last look: with neither changed, there's nothing to read again.
-    type Seen = Option<(SystemTime, Option<Size>)>;
+    /// The file and the room at a look: with neither changed, there's nothing to read again.
+    type Seen = (SystemTime, Size);
 
-    fn look(app: &AppHandle, settled: &mut Seen) {
+    fn look(app: &AppHandle, looks: &mut Looks<Seen>) {
         let Some(file) = data_file() else { return };
         let seen = |file: &Path| {
             let written = std::fs::metadata(file).and_then(|of| of.modified()).ok()?;
-            Some((written, room()))
+            Some((written, room()?))
         };
-        let now = seen(&file);
-        if now.is_none() || now == *settled {
-            return;
-        }
-        let room = now.and_then(|(_, room)| room);
-        let wants =
-            |doc: &serde_json::Value| scene::known_shape(doc) && refit(&mut doc.clone(), room) > 0;
-        if room.is_none() || !read_doc(&file).is_ok_and(|doc| wants(&doc)) {
-            *settled = now;
+        if !seen(&file).is_some_and(|now| looks.due(now)) {
             return;
         }
         std::thread::sleep(SETTLE);
         // Not under a setup, nor once LIVE Studio is open again: at the next look.
         let _ = one_at_a_time(|| {
-            if running() {
+            let Some(now) = seen(&file).filter(|_| !running()) else {
                 return Ok(());
+            };
+            // Apart from the setups' copies, which these would push out.
+            let copies = backups_dir(app).map(|dir| dir.join("fits"));
+            let went = copies.and_then(|copies| {
+                let first = looks.failures(now) == 0;
+                fit_file(&file, first.then_some(copies.as_path()), Some(now.1))
+            });
+            match went {
+                Ok(()) => looks.settle(seen(&file)),
+                Err(_) => looks.fail(now),
             }
-            let mut doc = read_doc(&file)?;
-            if wants(&doc) {
-                keep_copy(&backups_dir(app)?, &doc)?;
-                refit(&mut doc, room);
-                write_file(&file, &doc)?;
-            }
-            *settled = seen(&file);
             Ok(())
         });
     }
@@ -471,6 +559,90 @@ mod tests {
         assert_eq!(source(&doc)["name"], "My overlays");
     }
 
+    /// A Link a setup laid down on a 1080p monitor, then changed by hand in LIVE Studio.
+    fn fitted(change: impl Fn(&mut Value)) -> Value {
+        let mut doc = studio(whole(LINK));
+        assert_eq!(refit(&mut doc, Some(HD)), 1);
+        let mut source = source(&doc).clone();
+        change(&mut source);
+        studio(source)
+    }
+
+    #[test]
+    fn stands_a_page_up_again_that_an_edit_left_on_its_side() {
+        let new_link = "https://app.overtok.live/o/token-2";
+        let typed = |source: &mut Value| {
+            source["payload"]["cx"] = json!(1080);
+            source["payload"]["cy"] = json!(1920);
+        };
+        for (mut doc, link) in [
+            // Another link pasted over it, then the size the steps by hand ask for.
+            (fitted(|s| s["payload"]["url"] = json!(new_link)), new_link),
+            (fitted(typed), LINK),
+            (
+                fitted(|s| {
+                    typed(s);
+                    s["payload"]["url"] = json!(new_link);
+                }),
+                new_link,
+            ),
+            (fitted(|s| s["transform"]["rotateAngle"] = json!(0)), LINK),
+        ] {
+            let before = doc.clone();
+            assert_eq!(refit(&mut doc, Some(HD)), 1, "{before}");
+            let now = source(&doc);
+            assert_eq!(now["payload"]["url"], format!("{link}?turn=left"));
+            assert_eq!(now["payload"]["cx"], 1834.0);
+            assert_eq!(seen(now), [0.0, 0.2, 765.0, 1359.5]);
+            assert_eq!(refit(&mut doc, Some(HD)), 0);
+        }
+        let mut doc =
+            fitted(|s| s["payload"]["url"] = json!("https://app.overtok.live/o/game-link#b"));
+        assert_eq!(refit(&mut doc, None), 1);
+        assert_eq!(
+            source(&doc)["payload"]["url"],
+            "https://app.overtok.live/o/game-link#b"
+        );
+        assert_eq!(seen(source(&doc)), [0.0, 0.0, 765.0, 1360.0]);
+    }
+
+    #[test]
+    fn tries_a_file_again_a_few_times_then_waits_for_it_to_change() {
+        let mut looks = Looks::new();
+        for failed in 0..Looks::<u8>::TRIES {
+            assert!(looks.due(1));
+            assert_eq!(looks.failures(1), failed);
+            looks.fail(1);
+        }
+        assert!(!looks.due(1) && looks.due(2));
+        looks.fail(2);
+        assert!(looks.due(2));
+        // Changed since: its own first try, with its own copy.
+        assert_eq!(looks.failures(3), 0);
+        looks.settle(Some(3));
+        assert!(!looks.due(3));
+    }
+
+    #[test]
+    fn keeps_a_copy_of_a_file_it_changes_and_of_no_other() {
+        let dir = std::env::temp_dir().join(format!("overtok-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, copies) = (dir.join("services.json"), dir.join("fits"));
+        let copied = || std::fs::read_dir(&copies).map_or(0, Iterator::count);
+        assert!(fit_file(&file, Some(&copies), Some(HD)).is_err());
+        let doc = studio(whole(LINK));
+        std::fs::write(&file, doc.to_string()).unwrap();
+        // A second try keeps none: the first did.
+        fit_file(&file, None, Some(QHD)).unwrap();
+        assert_eq!(copied(), 0);
+        fit_file(&file, Some(&copies), Some(HD)).unwrap();
+        assert_eq!(copied(), 1);
+        fit_file(&file, Some(&copies), Some(HD)).unwrap();
+        assert_eq!(copied(), 1);
+        assert_eq!(source(&read_doc(&file).unwrap())["payload"]["cx"], 1834.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn leaves_what_isnt_a_whole_overtok_page_alone() {
         let alter = |part: &str, name: &str, value: Value| {
@@ -487,6 +659,12 @@ mod tests {
             alter("payload", "cx", json!(800)),
             alter("transform", "scaleY", json!(0.5)),
             alter("transform", "rotateAngle", json!(180)),
+            // Unlocked and turned by hand: a LIVE held sideways.
+            {
+                let mut turned = alter("transform", "rotateAngle", json!(90));
+                turned["lock"] = json!(false);
+                turned
+            },
             alter("transform", "flipH", json!(true)),
             alter("clip", "y", json!(0.2)),
             json!({ "type": "camera" }),

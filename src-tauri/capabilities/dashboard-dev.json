@@ -31,6 +31,7 @@
     "allow-live-studio-status",
     "allow-live-studio-set-up",
     "allow-live-studio-undo",
+    "allow-live-studio-cancel",
     "allow-live-studio-report",
     "allow-game-frames-start",
     "allow-game-frames-box",

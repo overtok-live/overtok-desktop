@@ -21,6 +21,7 @@ use scene::{Canvas, Link};
 use serde::Serialize;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -195,6 +196,7 @@ impl Studio for Installed {
     fn quit(&self, close: &dyn Fn()) -> Result<(), String> {
         let processes_now = processes();
         note(|facts| facts.processes = Some(processes_now));
+        CANCELLED.store(false, Ordering::SeqCst);
         if processes_now == 0 {
             return Ok(());
         }
@@ -212,7 +214,7 @@ impl Studio for Installed {
         let asked_at = Instant::now();
         let gone = |wait: Duration| {
             let from = Instant::now();
-            while from.elapsed() < wait {
+            while from.elapsed() < wait && !CANCELLED.load(Ordering::SeqCst) {
                 if !running() {
                     // Its helpers write nothing; a moment for the file to be closed.
                     std::thread::sleep(Duration::from_millis(500));
@@ -258,12 +260,25 @@ impl Studio for Installed {
     }
 }
 
+/// Writes a file and waits for the disk to have it: people switch the computer off right after LIVE
+/// Studio. None is left half written.
+fn write_through(path: &Path, text: &str) -> std::io::Result<()> {
+    let result = std::fs::File::create(path).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
 /// Writes the file whole: a copy beside it, read back, then renamed over it, so LIVE Studio's file
 /// is either as it was or as written, never half. The copy goes on any failure.
 fn write_file(path: &Path, doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string(doc).map_err(|_| "write")?;
     let tmp = path.with_extension("json.overtok");
-    let result = std::fs::write(&tmp, &text)
+    let result = write_through(&tmp, &text)
         .and_then(|()| std::fs::read_to_string(&tmp))
         .map_err(report::io("write"))
         .and_then(|back| {
@@ -291,7 +306,7 @@ fn keep_copy(dir: &Path, doc: &Value) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let text = serde_json::to_string(doc).map_err(|_| "write")?;
-    std::fs::write(dir.join(format!("services-{stamp}.json")), text)
+    write_through(&dir.join(format!("services-{stamp}.json")), &text)
         .map_err(report::io("write"))?;
     let all = backups(dir);
     for old in all.iter().take(all.len().saturating_sub(BACKUPS_KEPT)) {
@@ -388,6 +403,17 @@ fn undo(
     })?;
     let _ = cameras::forget(cameras_file, link).map_err(report::io("write"));
     Ok(open)
+}
+
+/// The streamer left the setup while it waited for them to close LIVE Studio: closing it later on
+/// is no yes to the setup.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Stops the wait for the streamer to close LIVE Studio, if there's one; the setup or undo then
+/// ends with `still_open`, nothing changed.
+#[tauri::command]
+pub fn live_studio_cancel() {
+    CANCELLED.store(true, Ordering::SeqCst);
 }
 
 /// One setup or undo at a time: a second click while one runs gets `busy`.
