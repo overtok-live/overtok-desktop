@@ -33,6 +33,9 @@ fn main() {
             "live_studio_status",
             "live_studio_set_up",
             "live_studio_undo",
+            "game_frames_start",
+            "game_frames_box",
+            "game_frames_stop",
         ]),
     ))
     .expect("failed to run the Tauri build script");

@@ -1,6 +1,6 @@
 [package]
 name = "overtok-desktop"
-version = "0.1.11"
+version = "0.1.12"
 description = "Overtok for the desktop: the dashboard in its own window, in the tray, updating itself."
 authors = ["Overtok"]
 edition = "2021"
@@ -32,6 +32,17 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # Overtok.exe carries it (app_audio.rs). macOS: only to try it (OVERTOK_AUDIO_TAP).
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 cpal = "0.18"
+
+# The game link from the app (game_frames.rs): WebKit's snapshot of the game, as a JPEG. The same
+# crates and versions Tauri's webview already builds on, with the few more bindings it needs.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSError", "NSValue", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWindow", "NSResponder", "NSGraphics"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration"] }
 
 # What Spotify is playing (now_playing.rs): Windows' media controls (SMTC), and their cover shrunk
 # to a small JPEG with Windows' own imaging.

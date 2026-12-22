@@ -5,6 +5,7 @@
 mod app_audio;
 mod camera;
 mod channel;
+mod game_frames;
 mod light_sync;
 mod live_studio;
 mod mixer;
@@ -184,6 +185,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
         .on_page_load(|window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 window.state::<light_sync::LightSync>().stop();
+                game_frames::stop();
             }
         })
         .on_navigation(move |url| {
@@ -298,7 +300,10 @@ pub fn run() {
             camera::camera_window,
             live_studio::live_studio_status,
             live_studio::live_studio_set_up,
-            live_studio::live_studio_undo
+            live_studio::live_studio_undo,
+            game_frames::game_frames_start,
+            game_frames::game_frames_box,
+            game_frames::game_frames_stop
         ])
         .build(tauri::generate_context!())
         .expect("error while building Overtok")
