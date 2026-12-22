@@ -260,6 +260,8 @@ pub fn run() {
                 handle_links(&handle, &urls);
             }
             updater::start(&handle);
+            #[cfg(windows)]
+            live_studio::fit_links();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -301,6 +303,7 @@ pub fn run() {
             live_studio::live_studio_status,
             live_studio::live_studio_set_up,
             live_studio::live_studio_undo,
+            live_studio::report::live_studio_report,
             game_frames::game_frames_start,
             game_frames::game_frames_box,
             game_frames::game_frames_stop

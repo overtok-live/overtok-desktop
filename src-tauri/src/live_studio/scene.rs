@@ -66,7 +66,7 @@ impl Link {
     }
 
     /// The name the source carries in LIVE Studio's list.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Link::Scene => "Overtok",
             Link::Game => "Overtok game",
@@ -153,6 +153,20 @@ fn is_scene_link(url: &str) -> bool {
 /// Whether a link is the games' video link (`/o/game-link#<secret>`).
 fn is_game_link(url: &str) -> bool {
     overtok_page(url) == Some("game-link")
+}
+
+/// The size an Overtok Link asks for: its Custom resolution, when it's on. `id` is the source's.
+pub fn link_size(doc: &Value, id: &str) -> Option<(f64, f64)> {
+    let payload = state(doc)?
+        .get("sceneSource")?
+        .as_object()?
+        .values()
+        .find_map(|scene| scene.get("data")?.get(id))?
+        .get("payload")?;
+    overtok_page(payload.get("url")?.as_str()?)?;
+    let custom = payload.get("enableCustomResolution")?.as_bool()?;
+    let side = |name: &str| payload.get(name)?.as_f64().filter(|side| *side >= 1.0);
+    custom.then_some((side("cx")?, side("cy")?))
 }
 
 /// The scene to add to: the one on show when it has the Overtok scene's shape, else the last one
@@ -412,6 +426,30 @@ mod tests {
 
     fn scene<'a>(doc: &'a Value, id: &str) -> &'a Value {
         &doc["SourceService"]["state"]["sceneSource"][id]
+    }
+
+    #[test]
+    fn reads_the_size_an_overtok_link_asks_for() {
+        let mut doc = file();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        assert_eq!(link_size(&doc, "new-1"), Some((1080.0, 1920.0)));
+        assert_eq!(link_size(&doc, "cam"), None);
+        let payload = |doc: &mut Value, name: &str, value: Value| {
+            for scene in doc["SourceService"]["state"]["sceneSource"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                if let Some(source) = scene["data"].get_mut("new-1") {
+                    source["payload"][name] = value.clone();
+                }
+            }
+        };
+        payload(&mut doc, "enableCustomResolution", json!(false));
+        assert_eq!(link_size(&doc, "new-1"), None);
+        payload(&mut doc, "enableCustomResolution", json!(true));
+        payload(&mut doc, "url", json!("https://other.example/o/token-1"));
+        assert_eq!(link_size(&doc, "new-1"), None);
     }
 
     #[test]
