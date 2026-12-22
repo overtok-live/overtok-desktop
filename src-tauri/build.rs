@@ -30,6 +30,9 @@ fn main() {
             "set_light_sync",
             "set_light_sync_colors",
             "camera_window",
+            "live_studio_status",
+            "live_studio_set_up",
+            "live_studio_undo",
         ]),
     ))
     .expect("failed to run the Tauri build script");

@@ -1,6 +1,6 @@
 [package]
 name = "overtok-desktop"
-version = "0.1.9"
+version = "0.1.10"
 description = "Overtok for the desktop: the dashboard in its own window, in the tray, updating itself."
 authors = ["Overtok"]
 edition = "2021"
@@ -22,7 +22,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
 rand = "0.8"
 semver = "1"

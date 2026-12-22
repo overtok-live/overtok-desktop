@@ -6,6 +6,7 @@ mod app_audio;
 mod camera;
 mod channel;
 mod light_sync;
+mod live_studio;
 mod mixer;
 mod now_playing;
 mod obs;
@@ -110,8 +111,12 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     result.map_err(|err| err.to_string())
 }
 
-/// A deep link arrived (the browser signed in): the window signs in with its ticket.
+/// A deep link arrived: the window comes forward (the onboarding's Open Overtok sends
+/// `overtok://open`), and a sign-in from the browser signs it in with its ticket.
 fn handle_links(app: &AppHandle, links: &[Url]) {
+    if !links.is_empty() {
+        tray::show_window(app);
+    }
     let channel = app.state::<Channel>();
     let expected = app.state::<PendingSignIn>().0.lock().unwrap().clone();
     for link in links {
@@ -290,7 +295,10 @@ pub fn run() {
             light_sync::light_sync,
             light_sync::set_light_sync,
             light_sync::set_light_sync_colors,
-            camera::camera_window
+            camera::camera_window,
+            live_studio::live_studio_status,
+            live_studio::live_studio_set_up,
+            live_studio::live_studio_undo
         ])
         .build(tauri::generate_context!())
         .expect("error while building Overtok")

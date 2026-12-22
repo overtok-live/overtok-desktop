@@ -28,6 +28,9 @@
     "allow-set-light-sync",
     "allow-set-light-sync-colors",
     "allow-camera-window",
+    "allow-live-studio-status",
+    "allow-live-studio-set-up",
+    "allow-live-studio-undo",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

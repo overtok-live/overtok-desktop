@@ -1,0 +1,699 @@
+//! TikTok LIVE Studio set up by the app (ADR 0010, 2026-12-21): LIVE Studio has no remote control,
+//! but it reads its scenes once when it starts from a plain JSON file (`TTStore/services.json` in
+//! its data folder) and writes the whole file back as it runs. So, on the streamer's click and
+//! never during a LIVE (nor when that can't be told), the app quits LIVE Studio, keeps a copy of the
+//! file, adds Overtok's scene link as a locked Link source on top of a scene (`scene.rs`), and
+//! opens LIVE Studio again. Undo takes that source out the same way, keeping every change made in
+//! LIVE Studio since. Windows and macOS; LIVE Studio has no Linux build.
+
+mod scene;
+mod socket;
+
+use scene::Canvas;
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// How long LIVE Studio gets to quit (it saves first) before the app gives up.
+const QUIT_WAIT: Duration = Duration::from_secs(20);
+/// Copies kept of LIVE Studio's file, newest last.
+const BACKUPS_KEPT: usize = 5;
+
+/// What the setup knows about LIVE Studio on this computer.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStudioStatus {
+    /// Its settings file exists: LIVE Studio is installed and was opened once.
+    installed: bool,
+    running: bool,
+    /// LIVE now, on LIVE Studio's own word (false when it can't say: not in its editor).
+    live: bool,
+    /// The file has the shape the app knows how to add to.
+    known: bool,
+    /// The setup's source is in LIVE Studio, so Undo has something to take out.
+    can_undo: bool,
+    version: Option<String>,
+}
+
+fn data_file() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        None
+    };
+    base.map(|b| {
+        b.join("TikTok LIVE Studio")
+            .join("TTStore")
+            .join("services.json")
+    })
+}
+
+fn backups_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "write")?
+        .join("live-studio-backups");
+    std::fs::create_dir_all(&dir).map_err(|_| "write")?;
+    Ok(dir)
+}
+
+fn backups(dir: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    all.sort();
+    all
+}
+
+fn quiet(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window flashing up behind the app.
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+#[cfg(windows)]
+const EXE: &str = "TikTok LIVE Studio.exe";
+
+fn running() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        quiet(Command::new("/usr/bin/pgrep").args(["-f", "TikTok LIVE Studio.app/Contents/MacOS/"]))
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(windows)]
+    {
+        let filter = format!("IMAGENAME eq {EXE}");
+        quiet(Command::new("tasklist").args(["/FI", filter.as_str(), "/NH"]))
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(EXE))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    false
+}
+
+/// LIVE Studio's version (macOS reads the app's Info.plist; Windows says none).
+fn version() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let plist = [
+        "/Applications".into(),
+        std::env::var("HOME").ok()? + "/Applications",
+    ]
+    .iter()
+    .find_map(|dir: &String| {
+        std::fs::read_to_string(format!("{dir}/TikTok LIVE Studio.app/Contents/Info.plist")).ok()
+    })?;
+    let after = plist
+        .split("<key>CFBundleShortVersionString</key>")
+        .nth(1)?;
+    let value = after.split("<string>").nth(1)?.split("</string>").next()?;
+    Some(value.trim().to_string())
+}
+
+/// LIVE Studio the program: whether it runs, quitting it, opening it again. Behind a trait so the
+/// order of the steps is tested with files in a temporary folder.
+trait Studio {
+    fn running(&self) -> bool;
+    /// Where the running LIVE Studio was started from (Windows: a folder per version).
+    fn exe_path(&self) -> Option<String>;
+    /// Asks it to quit as its own menu would (it saves its file first) and waits for it.
+    fn quit(&self) -> Result<(), String>;
+    /// Opens it; false when it couldn't.
+    fn launch(&self, exe: Option<String>) -> bool;
+}
+
+/// The real LIVE Studio on this computer.
+struct Installed;
+
+impl Studio for Installed {
+    fn running(&self) -> bool {
+        running()
+    }
+
+    fn exe_path(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let out = quiet(Command::new("powershell").args([
+                "-NoProfile",
+                "-Command",
+                // UTF-8, so a folder named José comes back as it is.
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Name 'TikTok LIVE Studio' -ErrorAction SilentlyContinue | Select-Object -First 1).Path",
+            ]))
+            .output()
+            .ok()?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!path.is_empty()).then_some(path)
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    fn quit(&self) -> Result<(), String> {
+        if !running() {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let asked = quiet(
+                Command::new("/usr/bin/osascript")
+                    .args(["-e", "tell application \"TikTok LIVE Studio\" to quit"]),
+            )
+            .output()
+            .is_ok_and(|out| out.status.success());
+            // Refused (macOS's Automation prompt said no): the streamer quits it themselves.
+            if !asked {
+                return Err("still_open".into());
+            }
+        }
+        #[cfg(windows)]
+        let _ = quiet(Command::new("taskkill").args(["/IM", EXE])).output();
+        let deadline = Instant::now() + QUIT_WAIT;
+        while Instant::now() < deadline {
+            if !running() {
+                // Its helpers write nothing; a moment for the file to be closed.
+                std::thread::sleep(Duration::from_millis(500));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Err("still_open".into())
+    }
+
+    fn launch(&self, exe: Option<String>) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = exe;
+            quiet(Command::new("/usr/bin/open").args(["-a", "TikTok LIVE Studio"]))
+                .spawn()
+                .is_ok()
+        }
+        #[cfg(windows)]
+        {
+            let Some(exe) = exe else { return false };
+            let mut command = Command::new(&exe);
+            if let Some(dir) = Path::new(&exe).parent() {
+                command.current_dir(dir);
+            }
+            quiet(&mut command).spawn().is_ok()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = exe;
+            false
+        }
+    }
+}
+
+/// Writes the file whole: a copy beside it, read back, then renamed over it, so LIVE Studio's file
+/// is either as it was or as written, never half. The copy goes on any failure.
+fn write_file(path: &Path, doc: &Value) -> Result<(), String> {
+    let text = serde_json::to_string(doc).map_err(|_| "write")?;
+    let tmp = path.with_extension("json.overtok");
+    let result = std::fs::write(&tmp, &text)
+        .and_then(|()| std::fs::read_to_string(&tmp))
+        .map_err(|_| "write".to_string())
+        .and_then(|back| {
+            serde_json::from_str::<Value>(&back)
+                .map(|_| ())
+                .map_err(|_| "write".to_string())
+        })
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|_| "write".to_string()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn read_doc(path: &Path) -> Result<Value, String> {
+    serde_json::from_str(&std::fs::read_to_string(path).map_err(|_| "shape")?)
+        .map_err(|_| "shape".into())
+}
+
+/// A copy of the file as LIVE Studio left it, kept in case a setup has to be put right by hand
+/// (the newest few; undo doesn't need them).
+fn keep_copy(dir: &Path, doc: &Value) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|_| "write")?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let text = serde_json::to_string(doc).map_err(|_| "write")?;
+    std::fs::write(dir.join(format!("services-{stamp}.json")), text).map_err(|_| "write")?;
+    let all = backups(dir);
+    for old in all.iter().take(all.len().saturating_sub(BACKUPS_KEPT)) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// Closes LIVE Studio, changes its file with `edit` and opens it again (whatever happened, once it
+/// was closed). `edit` is tried on the file first, so what can't be done never costs a restart.
+/// Returns whether LIVE Studio is open again.
+fn with_studio_closed(
+    studio: &impl Studio,
+    file: &Path,
+    copies: Option<&Path>,
+    step: &dyn Fn(&str),
+    edit: &dyn Fn(&mut Value) -> Result<(), String>,
+) -> Result<bool, String> {
+    let mut trial = read_doc(file)?;
+    edit(&mut trial)?;
+    let exe = studio.exe_path();
+    let was_running = studio.running();
+    step("closing");
+    studio.quit()?;
+    let result = (|| {
+        step(if copies.is_some() {
+            "adding"
+        } else {
+            "removing"
+        });
+        // What LIVE Studio saved as it quit.
+        let before = read_doc(file)?;
+        let mut doc = before.clone();
+        edit(&mut doc)?;
+        if let Some(dir) = copies {
+            keep_copy(dir, &before)?;
+        }
+        write_file(file, &doc)
+    })();
+    // A setup on a Mac opens it by name even if it was closed; otherwise only what was running.
+    let reopen = was_running || (copies.is_some() && cfg!(target_os = "macos"));
+    let open = reopen && {
+        step("opening");
+        studio.launch(exe)
+    };
+    result.map(|()| open)
+}
+
+/// One setup or undo at a time: a second click while one runs gets `busy`.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+fn one_at_a_time<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("busy".into());
+    }
+    let result = run();
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+/// Not while LIVE, and not when that can't be told: Overtok's word (from the dashboard) first,
+/// then LIVE Studio's own socket. A closed LIVE Studio isn't LIVE.
+fn refuse_if_live(app: &AppHandle) -> Result<(), String> {
+    let overtok = app
+        .state::<crate::updater::Updates>()
+        .live
+        .lock()
+        .map(|live| *live)
+        .unwrap_or(None);
+    if overtok == Some(true) {
+        return Err("live".into());
+    }
+    if !running() {
+        return Ok(());
+    }
+    match socket::is_live() {
+        Some(true) => Err("live".into()),
+        Some(false) => Ok(()),
+        None if overtok == Some(false) => Ok(()),
+        None => Err("unsure".into()),
+    }
+}
+
+/// Only Overtok's own scene links go into LIVE Studio.
+pub fn check_link(url: &str) -> Result<(), String> {
+    let parsed = tauri::Url::parse(url).map_err(|_| "link")?;
+    let origin_ok = matches!(
+        (parsed.scheme(), parsed.host_str(), parsed.port()),
+        (
+            "https",
+            Some("app.overtok.live" | "app.dev.overtok.live"),
+            None
+        ) | ("http", Some("localhost"), Some(3000))
+    );
+    if !origin_ok || !parsed.path().starts_with("/o/") || parsed.path().len() <= 3 {
+        return Err("link".into());
+    }
+    Ok(())
+}
+
+fn new_id() -> String {
+    use rand::Rng;
+    let bytes: [u8; 16] = rand::thread_rng().gen();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    // A version-4 UUID, as LIVE Studio's own ids.
+    format!(
+        "{}-{}-4{}-{}{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        ["8", "9", "a", "b"][usize::from(bytes[8] & 3)],
+        &hex[17..20],
+        &hex[20..32]
+    )
+}
+
+/// Where the setup is, for the dashboard's progress: `closing`, `adding` or `removing`, `opening`.
+fn step(app: &AppHandle, name: &str) {
+    let _ = app.emit("live-studio-step", name);
+}
+
+#[tauri::command]
+pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = data_file();
+        let doc = file.as_deref().and_then(|path| read_doc(path).ok());
+        let running = running();
+        let overtok_live = app
+            .state::<crate::updater::Updates>()
+            .live
+            .lock()
+            .is_ok_and(|live| *live == Some(true));
+        LiveStudioStatus {
+            installed: file.is_some_and(|path| path.exists()),
+            running,
+            live: overtok_live || (running && socket::is_live() == Some(true)),
+            known: doc.as_ref().is_some_and(scene::known_shape),
+            can_undo: doc.as_ref().is_some_and(scene::has_setup_source),
+            version: version(),
+        }
+    })
+    .await
+    .unwrap_or(LiveStudioStatus {
+        installed: false,
+        running: false,
+        live: false,
+        known: false,
+        can_undo: false,
+        version: None,
+    })
+}
+
+/// Adds the scene link to LIVE Studio; answers whether LIVE Studio is open again. Errors: `link`,
+/// `not_installed`, `busy`, `live`, `unsure`, `shape`, `no_scene`, `still_open`, `write`.
+#[tauri::command]
+pub async fn live_studio_set_up(
+    app: AppHandle,
+    url: String,
+    canvas: Canvas,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        check_link(&url)?;
+        let file = data_file().filter(|p| p.exists()).ok_or("not_installed")?;
+        let copies = backups_dir(&app)?;
+        one_at_a_time(|| {
+            refuse_if_live(&app)?;
+            let id = new_id();
+            with_studio_closed(
+                &Installed,
+                &file,
+                Some(&copies),
+                &|name| step(&app, name),
+                &|doc| scene::add_source(doc, &url, canvas, &id),
+            )
+        })
+    })
+    .await
+    .map_err(|_| "write".to_string())?
+}
+
+/// Takes the setup's source out of LIVE Studio, keeping every other change made since; answers
+/// whether LIVE Studio is open again. Errors: `no_backup` (nothing to undo), `busy`, `live`,
+/// `unsure`, `shape`, `still_open`, `write`.
+#[tauri::command]
+pub async fn live_studio_undo(app: AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = data_file().filter(|p| p.exists()).ok_or("no_backup")?;
+        one_at_a_time(|| {
+            refuse_if_live(&app)?;
+            with_studio_closed(
+                &Installed,
+                &file,
+                None,
+                &|name| step(&app, name),
+                &scene::remove_setup_source,
+            )
+        })
+    })
+    .await
+    .map_err(|_| "write".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_must_be_an_overtok_scene_link() {
+        assert!(check_link("https://app.overtok.live/o/abc").is_ok());
+        assert!(check_link("https://app.dev.overtok.live/o/abc").is_ok());
+        assert!(check_link("http://localhost:3000/o/abc").is_ok());
+        assert!(check_link("https://app.overtok.live/o/").is_err());
+        assert!(check_link("https://app.overtok.live/live").is_err());
+        assert!(check_link("https://evil.example/o/abc").is_err());
+        assert!(check_link("http://app.overtok.live/o/abc").is_err());
+        assert!(check_link("https://app.overtok.live:8443/o/abc").is_err());
+        assert!(check_link("file:///etc/passwd").is_err());
+    }
+
+    use std::cell::{Cell, RefCell};
+
+    /// LIVE Studio as a test plays it: running or not, quitting or refusing, what it saves as it
+    /// quits (`saves`), and what happened, in order.
+    struct Fake {
+        running: Cell<bool>,
+        quits: bool,
+        saves: Option<(PathBuf, Value)>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(running: bool) -> Self {
+            Fake {
+                running: Cell::new(running),
+                quits: true,
+                saves: None,
+                log: RefCell::default(),
+            }
+        }
+        fn log(&self) -> Vec<String> {
+            self.log.borrow().clone()
+        }
+    }
+
+    impl Studio for Fake {
+        fn running(&self) -> bool {
+            self.running.get()
+        }
+        fn exe_path(&self) -> Option<String> {
+            self.running.get().then(|| "studio.exe".into())
+        }
+        fn quit(&self) -> Result<(), String> {
+            self.log.borrow_mut().push("quit".into());
+            if !self.quits {
+                return Err("still_open".into());
+            }
+            if let Some((path, doc)) = &self.saves {
+                std::fs::write(path, doc.to_string()).unwrap();
+            }
+            self.running.set(false);
+            Ok(())
+        }
+        fn launch(&self, _exe: Option<String>) -> bool {
+            self.log.borrow_mut().push("launch".into());
+            self.running.set(true);
+            true
+        }
+    }
+
+    const LINK: &str = "https://app.overtok.live/o/token-1";
+
+    fn studio_file() -> Value {
+        serde_json::json!({ "SourceService": { "state": {
+            "scenes": [{ "id": "v1", "orientation": "vertical" }],
+            "currentScene": "v1",
+            "lastScenes": [],
+            "sceneSource": { "v1": { "order": ["cam"], "data": { "cam": { "type": "camera" } } } },
+            "layerMap": {}
+        } } })
+    }
+
+    /// A fresh folder with LIVE Studio's file in it.
+    fn folder(name: &str, doc: &Value) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("overtok-ls-{name}-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("services.json");
+        std::fs::write(&file, doc.to_string()).unwrap();
+        (dir, file)
+    }
+
+    fn add(doc: &mut Value) -> Result<(), String> {
+        scene::add_source(doc, LINK, Canvas::Portrait, "new-1")
+    }
+
+    fn order(file: &Path) -> Value {
+        read_doc(file).unwrap()["SourceService"]["state"]["sceneSource"]["v1"]["order"].clone()
+    }
+
+    #[test]
+    fn sets_up_on_what_live_studio_saved_as_it_quit_and_opens_it_again() {
+        let (dir, file) = folder("setup", &studio_file());
+        let mut fake = Fake::new(true);
+        // As it quits, LIVE Studio saves a scene the streamer just added a source to.
+        let mut saved = studio_file();
+        saved["SourceService"]["state"]["sceneSource"]["v1"]["order"] =
+            serde_json::json!(["cam", "img"]);
+        saved["SourceService"]["state"]["sceneSource"]["v1"]["data"]["img"] =
+            serde_json::json!({ "type": "image" });
+        fake.saves = Some((file.clone(), saved));
+        let copies = dir.join("copies");
+        let steps = RefCell::new(Vec::new());
+        let open = with_studio_closed(
+            &fake,
+            &file,
+            Some(&copies),
+            &|s| steps.borrow_mut().push(s.to_string()),
+            &add,
+        )
+        .unwrap();
+        assert!(open);
+        assert_eq!(fake.log(), ["quit", "launch"]);
+        assert_eq!(*steps.borrow(), ["closing", "adding", "opening"]);
+        assert_eq!(order(&file), serde_json::json!(["cam", "img", "new-1"]));
+        assert_eq!(backups(&copies).len(), 1);
+        assert!(!file.with_extension("json.overtok").exists());
+    }
+
+    #[test]
+    fn what_cant_be_done_never_closes_live_studio() {
+        let mut doc = studio_file();
+        doc["SourceService"]["state"]["scenes"][0]["orientation"] = serde_json::json!("horizontal");
+        let (dir, file) = folder("noscene", &doc);
+        let fake = Fake::new(true);
+        let result = with_studio_closed(&fake, &file, Some(&dir.join("copies")), &|_| {}, &add);
+        assert_eq!(result, Err("no_scene".into()));
+        assert!(fake.log().is_empty());
+        assert!(backups(&dir.join("copies")).is_empty());
+    }
+
+    #[test]
+    fn a_live_studio_that_wont_quit_leaves_the_file_alone() {
+        let (dir, file) = folder("stillopen", &studio_file());
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut fake = Fake::new(true);
+        fake.quits = false;
+        let result = with_studio_closed(&fake, &file, Some(&dir.join("copies")), &|_| {}, &add);
+        assert_eq!(result, Err("still_open".into()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(fake.log(), ["quit"]);
+    }
+
+    #[test]
+    fn opens_live_studio_again_even_when_the_edit_fails_after_quitting() {
+        let (dir, file) = folder("failafter", &studio_file());
+        let mut fake = Fake::new(true);
+        // LIVE Studio saves a file of a shape the edit doesn't know as it quits.
+        fake.saves = Some((file.clone(), serde_json::json!({ "SourceService": {} })));
+        let result = with_studio_closed(&fake, &file, Some(&dir.join("copies")), &|_| {}, &add);
+        assert_eq!(result, Err("shape".into()));
+        assert_eq!(fake.log(), ["quit", "launch"]);
+        assert_eq!(
+            read_doc(&file).unwrap(),
+            serde_json::json!({ "SourceService": {} })
+        );
+    }
+
+    #[test]
+    fn undo_takes_out_the_setup_and_reopens_only_what_was_running() {
+        let mut doc = studio_file();
+        add(&mut doc).unwrap();
+        let (_dir, file) = folder("undo", &doc);
+        let fake = Fake::new(false);
+        let steps = RefCell::new(Vec::new());
+        let open = with_studio_closed(
+            &fake,
+            &file,
+            None,
+            &|s| steps.borrow_mut().push(s.to_string()),
+            &scene::remove_setup_source,
+        )
+        .unwrap();
+        assert!(!open);
+        assert_eq!(order(&file), serde_json::json!(["cam"]));
+        assert_eq!(*steps.borrow(), ["closing", "removing"]);
+        assert_eq!(fake.log(), ["quit"]);
+        // Nothing of the setup's left: nothing to undo, and LIVE Studio isn't touched.
+        let again = with_studio_closed(&fake, &file, None, &|_| {}, &scene::remove_setup_source);
+        assert_eq!(again, Err("no_backup".into()));
+    }
+
+    #[test]
+    fn keeps_the_newest_copies_only() {
+        let (dir, _file) = folder("copies", &studio_file());
+        for _ in 0..7 {
+            keep_copy(&dir.join("copies"), &studio_file()).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(backups(&dir.join("copies")).len(), BACKUPS_KEPT);
+    }
+
+    #[test]
+    fn runs_one_at_a_time() {
+        let inner = one_at_a_time(|| Ok(one_at_a_time(|| Ok(()))));
+        assert_eq!(inner, Ok(Err("busy".into())));
+        assert_eq!(one_at_a_time(|| Ok(1)), Ok(1));
+    }
+
+    #[test]
+    fn makes_version_4_ids() {
+        let id = new_id();
+        assert_eq!(id.len(), 36);
+        assert_eq!(&id[14..15], "4");
+        assert!(["8", "9", "a", "b"].contains(&&id[19..20]));
+        assert_ne!(new_id(), id);
+    }
+}
+
+/// On a computer with LIVE Studio, by hand (`cargo test -- --ignored live_studio_on_this_computer`):
+/// the edit on a copy of the real file, and the LIVE check on the real socket. Writes nothing.
+#[cfg(test)]
+mod real {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs LIVE Studio on this computer"]
+    fn live_studio_on_this_computer() {
+        let path = data_file().expect("a data folder");
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(scene::known_shape(&doc), "the file's shape changed");
+        scene::add_source(
+            &mut doc,
+            "https://app.overtok.live/o/test",
+            Canvas::Portrait,
+            &new_id(),
+        )
+        .unwrap();
+        println!(
+            "running: {}, live: {:?}, version: {:?}",
+            running(),
+            socket::is_live(),
+            version()
+        );
+    }
+}

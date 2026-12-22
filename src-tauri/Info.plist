@@ -7,7 +7,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Overtok finds and controls your Govee lights on your network.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Overtok reads what Spotify is playing to show it on your stream.</string>
+	<string>Overtok reads what Spotify is playing to show it on your stream, and closes TikTok LIVE Studio when you ask it to set LIVE Studio up.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Overtok draws your camera with effects in its camera window, for your streaming app to show on your LIVE.</string>
 	<key>NSMicrophoneUsageDescription</key>
