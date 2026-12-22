@@ -1,5 +1,5 @@
-//! The edit itself: Overtok's scene link as a locked Link source on top of a LIVE Studio scene, in
-//! the settings file LIVE Studio reads once when it starts (`TTStore/services.json`). Pure: it
+//! The edit itself: Overtok's scene link as a locked Link source on top of a LIVE Studio scene, or
+//! the games' video link right under it, in the settings file LIVE Studio reads once when it starts (`TTStore/services.json`). Pure: it
 //! takes the parsed file and changes it, so tests hold it to the shapes seen on real installs.
 //!
 //! The shape (LIVE Studio 1.42, 2026-12): `SourceService.state` holds `scenes` (`id`,
@@ -43,8 +43,51 @@ impl Canvas {
     }
 }
 
-/// The name the source carries in LIVE Studio's list.
-pub const SOURCE_NAME: &str = "Overtok";
+/// What a setup puts in LIVE Studio: the scene link (the overlays, on top) or the game link (the
+/// browser game's video, right under them). Each comes from its own button and leaves the other.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Link {
+    #[default]
+    Scene,
+    Game,
+}
+
+impl Link {
+    /// The kind of an Overtok link, if it's one a setup adds.
+    pub fn of(url: &str) -> Option<Link> {
+        if is_scene_link(url) {
+            Some(Link::Scene)
+        } else if is_game_link(url) {
+            Some(Link::Game)
+        } else {
+            None
+        }
+    }
+
+    /// The name the source carries in LIVE Studio's list.
+    fn name(self) -> &'static str {
+        match self {
+            Link::Scene => "Overtok",
+            Link::Game => "Overtok game",
+        }
+    }
+
+    /// A Link source of this kind, added by a setup or by hand.
+    fn matches(self, source: &Value) -> bool {
+        source.get("type").and_then(Value::as_str) == Some("browser")
+            && source
+                .get("payload")
+                .and_then(|p| p.get("url"))
+                .and_then(Value::as_str)
+                .is_some_and(|url| Link::of(url) == Some(self))
+    }
+
+    /// A source this kind's setup added: its name and its kind of link.
+    fn added(self, source: &Value) -> bool {
+        self.matches(source) && source.get("name").and_then(Value::as_str) == Some(self.name())
+    }
+}
 
 fn state(doc: &Value) -> Option<&Map<String, Value>> {
     doc.get("SourceService")?.get("state")?.as_object()
@@ -77,9 +120,13 @@ pub fn known_shape(doc: &Value) -> bool {
     scenes_ok && sources_ok && state.get("currentScene").and_then(Value::as_str).is_some()
 }
 
-/// Whether a link is an Overtok scene link (`/o/<token>`, any account), not one overlay's
-/// (`/o/<token>/<kind>`), which a streamer may have placed by hand.
-fn is_scene_link(url: &str) -> bool {
+/// Overtok pages under `/o/` that aren't a scene: the camera's and the games' private video links,
+/// and the version check.
+const NOT_SCENES: [&str; 3] = ["camera-link", "game-link", "version"];
+
+/// What follows `/o/` in an Overtok link (any account, any of its hosts), without its query,
+/// fragment or last slash.
+fn overtok_page(url: &str) -> Option<&str> {
     [
         "https://app.overtok.live/o/",
         "https://app.dev.overtok.live/o/",
@@ -93,21 +140,19 @@ fn is_scene_link(url: &str) -> bool {
             .unwrap_or("")
             .trim_end_matches('/')
     })
-    .is_some_and(|token| !token.is_empty() && !token.contains('/'))
 }
 
-fn is_scene_source(source: &Value) -> bool {
-    source.get("type").and_then(Value::as_str) == Some("browser")
-        && source
-            .get("payload")
-            .and_then(|p| p.get("url"))
-            .and_then(Value::as_str)
-            .is_some_and(is_scene_link)
+/// Whether a link is an Overtok scene link (`/o/<token>`, any account), not one overlay's
+/// (`/o/<token>/<kind>`) nor the camera's or games' link.
+fn is_scene_link(url: &str) -> bool {
+    overtok_page(url).is_some_and(|token| {
+        !token.is_empty() && !token.contains('/') && !NOT_SCENES.contains(&token)
+    })
 }
 
-/// A source the setup added: Overtok's name and a scene link.
-fn is_setup_source(source: &Value) -> bool {
-    is_scene_source(source) && source.get("name").and_then(Value::as_str) == Some(SOURCE_NAME)
+/// Whether a link is the games' video link (`/o/game-link#<secret>`).
+fn is_game_link(url: &str) -> bool {
+    overtok_page(url) == Some("game-link")
 }
 
 /// The scene to add to: the one on show when it has the Overtok scene's shape, else the last one
@@ -165,7 +210,7 @@ fn preview_of(scene: &Value, canvas: Canvas) -> (f64, f64) {
 fn remove_sources(
     state: &mut Map<String, Value>,
     scene_ids: Option<&str>,
-    remove: fn(&Value) -> bool,
+    remove: &dyn Fn(&Value) -> bool,
 ) -> usize {
     let mut gone: Vec<String> = Vec::new();
     if let Some(all) = state.get_mut("sceneSource").and_then(Value::as_object_mut) {
@@ -212,8 +257,8 @@ fn state_mut(doc: &mut Value) -> Option<&mut Map<String, Value>> {
         .as_object_mut()
 }
 
-/// Whether a setup's source is in the file, so there's something to undo.
-pub fn has_setup_source(doc: &Value) -> bool {
+/// Whether a source this kind's setup added is in the file, so there's something to undo.
+pub fn has_setup_source(doc: &Value, link: Link) -> bool {
     state(doc)
         .and_then(|state| state.get("sceneSource"))
         .and_then(Value::as_object)
@@ -222,35 +267,38 @@ pub fn has_setup_source(doc: &Value) -> bool {
                 scene
                     .get("data")
                     .and_then(Value::as_object)
-                    .is_some_and(|data| data.values().any(is_setup_source))
+                    .is_some_and(|data| data.values().any(|source| link.added(source)))
             })
         })
 }
 
-/// Undo: takes out the setup's source from every scene and leaves the rest of the file as LIVE
-/// Studio has it now. Errors: `shape`, `no_backup` (nothing of the setup's in the file).
-pub fn remove_setup_source(doc: &mut Value) -> Result<(), String> {
+/// Undo: takes out this kind's setup source from every scene and leaves the rest of the file as
+/// LIVE Studio has it now. Errors: `shape`, `no_backup` (nothing of the setup's in the file).
+pub fn remove_setup_source(doc: &mut Value, link: Link) -> Result<(), String> {
     if !known_shape(doc) {
         return Err("shape".into());
     }
     let state = state_mut(doc).ok_or("shape")?;
-    if remove_sources(state, None, is_setup_source) == 0 {
+    if remove_sources(state, None, &|source| link.added(source)) == 0 {
         return Err("no_backup".into());
     }
     Ok(())
 }
 
-/// Adds the scene link as a locked Link source on top of the scene of the Overtok scene's shape,
-/// filling its canvas; an earlier Overtok scene link there goes first, so a second setup never
-/// stacks two (one overlay's own link stays). `id` is the new source's id (a UUID). Errors: `shape` (a file this edit doesn't know),
-/// `no_scene` (no LIVE Studio scene of that shape).
+/// Adds an Overtok link as a locked Link source filling the canvas of the scene of that shape: the
+/// scene link on top, the game link right under the Overtok scene link (on top without one). An
+/// earlier link of the same kind there goes first, so a second setup never stacks two; the other
+/// kind, one overlay's own link and the camera's link stay. `id` is the new source's id (a UUID).
+/// Errors: `link` (not a link a setup adds), `shape` (a file this edit doesn't know), `no_scene`
+/// (no LIVE Studio scene of that shape).
 pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Result<(), String> {
+    let link = Link::of(url).ok_or("link")?;
     if !known_shape(doc) {
         return Err("shape".into());
     }
     let state = state_mut(doc).ok_or("shape")?;
     let scene_id = pick_scene(state, canvas).ok_or("no_scene")?;
-    remove_sources(state, Some(&scene_id), is_scene_source);
+    remove_sources(state, Some(&scene_id), &|source| link.matches(source));
     let scene = state
         .get_mut("sceneSource")
         .and_then(|all| all.get_mut(&scene_id))
@@ -260,7 +308,7 @@ pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Resul
     let scale = (preview_cx / cx).min(preview_cy / cy);
     let source = json!({
         "id": id,
-        "name": SOURCE_NAME,
+        "name": link.name(),
         "type": "browser",
         "track": 0,
         "lock": true,
@@ -294,16 +342,35 @@ pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Resul
             "enableAudio": true
         }
     });
-    scene
+    let data = scene
         .get_mut("data")
         .and_then(Value::as_object_mut)
-        .ok_or("shape")?
-        .insert(id.to_string(), source);
-    scene
+        .ok_or("shape")?;
+    data.insert(id.to_string(), source);
+    // The game under the overlays: just below the lowest Overtok scene link, else on top.
+    let under = match link {
+        Link::Scene => None,
+        Link::Game => scene
+            .get("order")
+            .and_then(Value::as_array)
+            .and_then(|order| {
+                order.iter().position(|layer| {
+                    layer
+                        .as_str()
+                        .and_then(|layer| scene.get("data")?.get(layer))
+                        .is_some_and(|source| Link::Scene.matches(source))
+                })
+            }),
+    };
+    let order = scene
         .get_mut("order")
         .and_then(Value::as_array_mut)
-        .ok_or("shape")?
-        .push(Value::String(id.to_string()));
+        .ok_or("shape")?;
+    let layer = Value::String(id.to_string());
+    match under {
+        Some(at) => order.insert(at, layer),
+        None => order.push(layer),
+    }
     Ok(())
 }
 
@@ -450,7 +517,7 @@ mod tests {
     fn undo_takes_out_only_the_setups_source_and_keeps_later_changes() {
         let mut doc = file();
         add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
-        assert!(has_setup_source(&doc));
+        assert!(has_setup_source(&doc, Link::Scene));
         doc["SourceService"]["state"]["layerMap"]["vertical"]["s9"] = json!(["new-1"]);
         // Changes made in LIVE Studio after the setup.
         let v1 = &mut doc["SourceService"]["state"]["sceneSource"]["v1"];
@@ -461,15 +528,98 @@ mod tests {
             .unwrap()
             .push(json!({ "id": "v2", "orientation": "vertical" }));
 
-        remove_setup_source(&mut doc).unwrap();
+        remove_setup_source(&mut doc, Link::Scene).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "img"]));
         assert!(scene(&doc, "v1")["data"].get("new-1").is_none());
         assert!(doc["SourceService"]["state"]["layerMap"]["vertical"]
             .get("s9")
             .is_none());
         assert_eq!(doc["SourceService"]["state"]["scenes"][2]["id"], "v2");
-        assert!(!has_setup_source(&doc));
-        assert_eq!(remove_setup_source(&mut doc), Err("no_backup".into()));
+        assert!(!has_setup_source(&doc, Link::Scene));
+        assert_eq!(
+            remove_setup_source(&mut doc, Link::Scene),
+            Err("no_backup".into())
+        );
+    }
+
+    const GAME: &str = "https://app.overtok.live/o/game-link#secret-1";
+
+    #[test]
+    fn adds_the_game_link_under_the_overlays() {
+        let mut doc = file();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        let v1 = scene(&doc, "v1");
+        assert_eq!(v1["order"], json!(["cam-v", "game-1", "scene-1"]));
+        assert_eq!(v1["data"]["game-1"]["name"], "Overtok game");
+        assert_eq!(v1["data"]["game-1"]["lock"], true);
+        assert_eq!(v1["data"]["game-1"]["payload"]["url"], GAME);
+        assert_eq!(v1["data"]["scene-1"]["name"], "Overtok");
+    }
+
+    #[test]
+    fn adds_the_game_link_on_top_without_the_overlays() {
+        let mut doc = file();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "game-1"]));
+    }
+
+    #[test]
+    fn each_setup_replaces_only_its_own_link() {
+        let mut doc = file();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-2").unwrap();
+        assert_eq!(
+            scene(&doc, "v1")["order"],
+            json!(["cam-v", "game-2", "scene-1"])
+        );
+        // The overlays again: the game link stays, under them.
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-2").unwrap();
+        assert_eq!(
+            scene(&doc, "v1")["order"],
+            json!(["cam-v", "game-2", "scene-2"])
+        );
+    }
+
+    #[test]
+    fn replaces_a_game_link_pasted_by_hand() {
+        let mut doc = file();
+        let v1 = &mut doc["SourceService"]["state"]["sceneSource"]["v1"];
+        v1["data"]["mine"] = json!({ "type": "browser", "name": "Game", "payload": { "url": "https://app.overtok.live/o/game-link#old" } });
+        v1["order"] = json!(["cam-v", "mine"]);
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "game-1"]));
+        assert!(scene(&doc, "v1")["data"].get("mine").is_none());
+    }
+
+    #[test]
+    fn undo_takes_out_one_kind_only() {
+        let mut doc = file();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        remove_setup_source(&mut doc, Link::Game).unwrap();
+        assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "scene-1"]));
+        assert!(has_setup_source(&doc, Link::Scene));
+        assert!(!has_setup_source(&doc, Link::Game));
+        assert_eq!(
+            remove_setup_source(&mut doc, Link::Game),
+            Err("no_backup".into())
+        );
+    }
+
+    #[test]
+    fn refuses_a_link_no_setup_adds() {
+        let mut doc = file();
+        assert_eq!(
+            add_source(
+                &mut doc,
+                "https://app.overtok.live/o/camera-link#x",
+                Canvas::Portrait,
+                "new-1"
+            ),
+            Err("link".into())
+        );
     }
 
     #[test]
@@ -480,6 +630,15 @@ mod tests {
         assert!(!is_scene_link("https://app.overtok.live/o/abc/chat"));
         assert!(!is_scene_link("https://app.overtok.live/o/"));
         assert!(!is_scene_link("https://evil.example/o/abc"));
+        assert!(!is_scene_link(
+            "https://app.overtok.live/o/game-link#secret"
+        ));
+        assert!(!is_scene_link(
+            "https://app.overtok.live/o/camera-link#secret"
+        ));
+        assert!(is_game_link("https://app.overtok.live/o/game-link#secret"));
+        assert!(!is_game_link("https://app.overtok.live/o/game-link/x"));
+        assert!(!is_game_link("https://evil.example/o/game-link#secret"));
     }
 
     #[test]

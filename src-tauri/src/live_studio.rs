@@ -9,7 +9,7 @@
 mod scene;
 mod socket;
 
-use scene::Canvas;
+use scene::{Canvas, Link};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -34,8 +34,10 @@ pub struct LiveStudioStatus {
     live: bool,
     /// The file has the shape the app knows how to add to.
     known: bool,
-    /// The setup's source is in LIVE Studio, so Undo has something to take out.
+    /// The overlays' setup source is in LIVE Studio, so Undo has something to take out.
     can_undo: bool,
+    /// The games' setup source is in LIVE Studio (0.1.11 and newer: the app can add the game link).
+    game: bool,
     version: Option<String>,
 }
 
@@ -390,7 +392,12 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
             running,
             live: overtok_live || (running && socket::is_live() == Some(true)),
             known: doc.as_ref().is_some_and(scene::known_shape),
-            can_undo: doc.as_ref().is_some_and(scene::has_setup_source),
+            can_undo: doc
+                .as_ref()
+                .is_some_and(|doc| scene::has_setup_source(doc, Link::Scene)),
+            game: doc
+                .as_ref()
+                .is_some_and(|doc| scene::has_setup_source(doc, Link::Game)),
             version: version(),
         }
     })
@@ -401,11 +408,13 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
         live: false,
         known: false,
         can_undo: false,
+        game: false,
         version: None,
     })
 }
 
-/// Adds the scene link to LIVE Studio; answers whether LIVE Studio is open again. Errors: `link`,
+/// Adds the scene link (on top) or the game link (under the overlays) to LIVE Studio; answers
+/// whether LIVE Studio is open again. Errors: `link`,
 /// `not_installed`, `busy`, `live`, `unsure`, `shape`, `no_scene`, `still_open`, `write`.
 #[tauri::command]
 pub async fn live_studio_set_up(
@@ -433,22 +442,20 @@ pub async fn live_studio_set_up(
     .map_err(|_| "write".to_string())?
 }
 
-/// Takes the setup's source out of LIVE Studio, keeping every other change made since; answers
-/// whether LIVE Studio is open again. Errors: `no_backup` (nothing to undo), `busy`, `live`,
-/// `unsure`, `shape`, `still_open`, `write`.
+/// Takes one setup's source out of LIVE Studio (the overlays' when `link` is missing, as 0.1.10's
+/// dashboard asks), keeping every other change made since; answers whether LIVE Studio is open
+/// again. Errors: `no_backup` (nothing to undo), `busy`, `live`, `unsure`, `shape`, `still_open`,
+/// `write`.
 #[tauri::command]
-pub async fn live_studio_undo(app: AppHandle) -> Result<bool, String> {
+pub async fn live_studio_undo(app: AppHandle, link: Option<Link>) -> Result<bool, String> {
+    let link = link.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let file = data_file().filter(|p| p.exists()).ok_or("no_backup")?;
         one_at_a_time(|| {
             refuse_if_live(&app)?;
-            with_studio_closed(
-                &Installed,
-                &file,
-                None,
-                &|name| step(&app, name),
-                &scene::remove_setup_source,
-            )
+            with_studio_closed(&Installed, &file, None, &|name| step(&app, name), &|doc| {
+                scene::remove_setup_source(doc, link)
+            })
         })
     })
     .await
@@ -631,7 +638,7 @@ mod tests {
             &file,
             None,
             &|s| steps.borrow_mut().push(s.to_string()),
-            &scene::remove_setup_source,
+            &|doc| scene::remove_setup_source(doc, Link::Scene),
         )
         .unwrap();
         assert!(!open);
@@ -639,7 +646,9 @@ mod tests {
         assert_eq!(*steps.borrow(), ["closing", "removing"]);
         assert_eq!(fake.log(), ["quit"]);
         // Nothing of the setup's left: nothing to undo, and LIVE Studio isn't touched.
-        let again = with_studio_closed(&fake, &file, None, &|_| {}, &scene::remove_setup_source);
+        let again = with_studio_closed(&fake, &file, None, &|_| {}, &|doc| {
+            scene::remove_setup_source(doc, Link::Scene)
+        });
         assert_eq!(again, Err("no_backup".into()));
     }
 
