@@ -1,11 +1,11 @@
-name: Link size test
+name: Probe
 on:
   push:
     branches: ["test/link-size"]
 permissions:
   contents: read
 jobs:
-  windows:
+  probe:
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -25,24 +25,16 @@ jobs:
           Start-Process "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig"
           Start-Sleep 8
           Get-Content rig/sizes.log
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          cache-on-failure: true
-      - name: Build the app's code and its tests
-        run: cargo test --lib --no-run
-        working-directory: src-tauri
-      - name: The app's own tests
-        run: cargo test --lib live_studio
-        working-directory: src-tauri
-      - name: Before the app looks
-        run: Get-Content rig/sizes.log -Tail 3
-      - name: Overtok gives the Link its size
+      - name: At normal rights, as the app runs
         run: |
-          cargo test --lib gives_a_shrunk_link_its_size -- --ignored --nocapture
-          Start-Sleep 5
-          Get-Content ../rig/sizes.log -Tail 3
-          $last = (Get-Content ../rig/sizes.log -Tail 3) -join "`n"
-          if ($last -notmatch "cut: window 1080x1920 page 1080x1920") { throw "still cut" }
-          if ($last -notmatch "typed: window 540x960 page 540x960") { throw "touched a typed size" }
-        working-directory: src-tauri
+          $low = "$env:RUNNER_TEMP/normal.exe"
+          Copy-Item "$env:WINDIR/System32/WindowsPowerShell/v1.0/powershell.exe" $low
+          icacls $low /setintegritylevel medium
+          & $low -NoProfile -ExecutionPolicy Bypass -File "$pwd/rig/probe.ps1" kill
+          Start-Sleep 3
+          Get-Content rig/sizes.log -Tail 3
+      - name: As administrator, as the test ran
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$pwd/rig/probe.ps1"
+          Start-Sleep 3
+          Get-Content rig/sizes.log -Tail 3
