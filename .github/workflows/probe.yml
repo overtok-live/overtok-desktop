@@ -7,22 +7,41 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - name: A 1080p screen
-        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - name: Open the stand-in for LIVE Studio
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Tests on Windows
+        working-directory: src-tauri
         run: |
+          cargo test --lib live_studio
+          if ($LASTEXITCODE) { exit 1 }
+          $exe = cargo test --lib --no-run --message-format json | ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test } | Select-Object -Last 1 -ExpandProperty executable
+          Copy-Item $exe "$env:RUNNER_TEMP/normal.exe"
+          icacls "$env:RUNNER_TEMP/normal.exe" /setintegritylevel medium
+      - name: The stand-in for LIVE Studio, on a 1080p screen
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
           npm install --prefix $env:RUNNER_TEMP/e electron@39.5.1
           Copy-Item -Recurse $env:RUNNER_TEMP/e/node_modules/electron/dist $env:RUNNER_TEMP/studio
           Rename-Item $env:RUNNER_TEMP/studio/electron.exe "TikTok LIVE Studio.exe"
           New-Item -ItemType Directory -Force "$env:APPDATA/TikTok LIVE Studio/TTStore"
           Copy-Item rig/services.json "$env:APPDATA/TikTok LIVE Studio/TTStore/services.json"
-          foreach ($scale in "1", "1.25", "1.5") {
-            Start-Process -Wait "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig", "--force-device-scale-factor=$scale"
-          }
-          Get-Content rig/sizes.log
+      - name: Before, then the app at normal rights, then after
+        run: |
+          $studio = "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe"
+          Start-Process $studio -ArgumentList "$pwd/rig", "stay"
+          Start-Sleep 8
+          "PROBE before"; Get-Content rig/sizes.log
+          "PROBE finds it"; & "$env:RUNNER_TEMP/normal.exe" --ignored --nocapture finds_a_live_studio_running_as_administrator
+          "PROBE close"; taskkill /IM "TikTok LIVE Studio.exe" /F | Select-Object -First 1
+          Start-Sleep 2
+          "PROBE fits"; & "$env:RUNNER_TEMP/normal.exe" --ignored --nocapture fits_the_links_here
+          Clear-Content rig/sizes.log
+          Start-Process -Wait $studio -ArgumentList "$pwd/rig"
+          "PROBE after"; Get-Content rig/sizes.log

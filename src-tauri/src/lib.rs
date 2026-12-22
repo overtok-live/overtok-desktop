@@ -261,7 +261,7 @@ pub fn run() {
             }
             updater::start(&handle);
             #[cfg(windows)]
-            live_studio::fit_links();
+            live_studio::fit_links(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| {

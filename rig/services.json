@@ -1,3 +1,118 @@
-{"SourceService":{"state":{"scenes":[{"id":"v1","orientation":"vertical"}],"currentScene":"v1","sceneSource":{"v1":{"order":["cut","typed"],"data":{
-"cut":{"id":"cut","type":"browser","payload":{"url":"https://app.overtok.live/o/test","enableCustomResolution":true,"cx":1080,"cy":1920}},
-"typed":{"id":"typed","type":"browser","payload":{"url":"https://app.overtok.live/o/test","enableCustomResolution":true,"cx":540,"cy":960}}}}}}}}
+{
+ "SourceService": {
+  "state": {
+   "scenes": [
+    {
+     "id": "v1",
+     "orientation": "vertical"
+    },
+    {
+     "id": "h1",
+     "orientation": "horizontal"
+    }
+   ],
+   "currentScene": "v1",
+   "sceneSource": {
+    "v1": {
+     "order": [
+      "game",
+      "scene"
+     ],
+     "data": {
+      "game": {
+       "id": "game",
+       "type": "browser",
+       "name": "Overtok",
+       "clip": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 0
+       },
+       "transform": {
+        "translateX": 0,
+        "translateY": 0,
+        "rotateAngle": 0,
+        "scaleX": 0.7083333333333334,
+        "scaleY": 0.7083333333333334,
+        "flipH": false,
+        "flipV": false,
+        "preview_cx": 765,
+        "preview_cy": 1360
+       },
+       "payload": {
+        "url": "https://app.overtok.live/o/game-link#x",
+        "enableCustomResolution": true,
+        "cx": 1080,
+        "cy": 1920
+       }
+      },
+      "scene": {
+       "id": "scene",
+       "type": "browser",
+       "name": "Overtok",
+       "clip": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 0
+       },
+       "transform": {
+        "translateX": 0,
+        "translateY": 0,
+        "rotateAngle": 0,
+        "scaleX": 0.7083333333333334,
+        "scaleY": 0.7083333333333334,
+        "flipH": false,
+        "flipV": false,
+        "preview_cx": 765,
+        "preview_cy": 1360
+       },
+       "payload": {
+        "url": "https://app.overtok.live/o/test",
+        "enableCustomResolution": true,
+        "cx": 1080,
+        "cy": 1920
+       }
+      }
+     }
+    },
+    "h1": {
+     "order": [
+      "wide"
+     ],
+     "data": {
+      "wide": {
+       "id": "wide",
+       "type": "browser",
+       "name": "Overtok",
+       "clip": {
+        "x": 0,
+        "y": 0,
+        "z": 0,
+        "w": 0
+       },
+       "transform": {
+        "translateX": 0,
+        "translateY": 0,
+        "rotateAngle": 0,
+        "scaleX": 0.7083333333333334,
+        "scaleY": 0.7083333333333334,
+        "flipH": false,
+        "flipV": false,
+        "preview_cx": 1360,
+        "preview_cy": 765
+       },
+       "payload": {
+        "url": "https://app.overtok.live/o/test",
+        "enableCustomResolution": true,
+        "cx": 1920,
+        "cy": 1080
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
