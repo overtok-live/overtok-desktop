@@ -6,9 +6,12 @@
 //! opens LIVE Studio again. Undo takes that source out the same way, keeping every change made in
 //! LIVE Studio since. Windows and macOS; LIVE Studio has no Linux build.
 
+mod fit;
+pub mod report;
 mod scene;
 mod socket;
 
+use report::note;
 use scene::{Canvas, Link};
 use serde::Serialize;
 use serde_json::Value;
@@ -17,6 +20,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(windows)]
+pub use fit::start as fit_links;
 
 /// How long LIVE Studio gets to quit (it saves first) before the app gives up.
 const QUIT_WAIT: Duration = Duration::from_secs(20);
@@ -38,6 +44,8 @@ pub struct LiveStudioStatus {
     can_undo: bool,
     /// The games' setup source is in LIVE Studio (0.1.11 and newer: the app can add the game link).
     game: bool,
+    /// Why its file couldn't be read, when it's there and couldn't.
+    unread: Option<String>,
     version: Option<String>,
 }
 
@@ -62,7 +70,7 @@ fn backups_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_local_data_dir()
         .map_err(|_| "write")?
         .join("live-studio-backups");
-    std::fs::create_dir_all(&dir).map_err(|_| "write")?;
+    std::fs::create_dir_all(&dir).map_err(report::io("write"))?;
     Ok(dir)
 }
 
@@ -91,21 +99,30 @@ fn quiet(command: &mut Command) -> &mut Command {
 const EXE: &str = "TikTok LIVE Studio.exe";
 
 fn running() -> bool {
+    processes() > 0
+}
+
+/// How many LIVE Studio processes there are (it runs several).
+fn processes() -> usize {
     #[cfg(target_os = "macos")]
     {
         quiet(Command::new("/usr/bin/pgrep").args(["-f", "TikTok LIVE Studio.app/Contents/MacOS/"]))
             .output()
-            .is_ok_and(|out| out.status.success())
+            .map_or(0, |out| {
+                String::from_utf8_lossy(&out.stdout).lines().count()
+            })
     }
     #[cfg(windows)]
     {
         let filter = format!("IMAGENAME eq {EXE}");
         quiet(Command::new("tasklist").args(["/FI", filter.as_str(), "/NH"]))
             .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(EXE))
+            .map_or(0, |out| {
+                String::from_utf8_lossy(&out.stdout).matches(EXE).count()
+            })
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    false
+    0
 }
 
 /// LIVE Studio's version (macOS reads the app's Info.plist; Windows says none).
@@ -160,40 +177,57 @@ impl Studio for Installed {
             .output()
             .ok()?;
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (!path.is_empty()).then_some(path)
+            let path = (!path.is_empty()).then_some(path);
+            note(|facts| {
+                facts.exe_found = Some(path.is_some());
+                facts.studio_version = path.as_deref().and_then(report::version_in);
+            });
+            path
         }
         #[cfg(not(windows))]
-        None
+        {
+            note(|facts| facts.studio_version = version());
+            None
+        }
     }
 
     fn quit(&self) -> Result<(), String> {
-        if !running() {
+        let processes_now = processes();
+        note(|facts| facts.processes = Some(processes_now));
+        if processes_now == 0 {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
         {
-            let asked = quiet(
+            let answer = quiet(
                 Command::new("/usr/bin/osascript")
                     .args(["-e", "tell application \"TikTok LIVE Studio\" to quit"]),
             )
-            .output()
-            .is_ok_and(|out| out.status.success());
+            .output();
+            report::quit_answer(&answer);
+            let asked = answer.is_ok_and(|out| out.status.success());
             // Refused (macOS's Automation prompt said no): the streamer quits it themselves.
             if !asked {
                 return Err("still_open".into());
             }
         }
         #[cfg(windows)]
-        let _ = quiet(Command::new("taskkill").args(["/IM", EXE])).output();
-        let deadline = Instant::now() + QUIT_WAIT;
-        while Instant::now() < deadline {
+        report::quit_answer(&quiet(Command::new("taskkill").args(["/IM", EXE])).output());
+        let asked_at = Instant::now();
+        let waited = || u64::try_from(asked_at.elapsed().as_millis()).ok();
+        while asked_at.elapsed() < QUIT_WAIT {
             if !running() {
+                note(|facts| facts.quit_wait_ms = waited());
                 // Its helpers write nothing; a moment for the file to be closed.
                 std::thread::sleep(Duration::from_millis(500));
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+        note(|facts| {
+            facts.quit_wait_ms = waited();
+            facts.processes_left = Some(processes());
+        });
         Err("still_open".into())
     }
 
@@ -229,13 +263,13 @@ fn write_file(path: &Path, doc: &Value) -> Result<(), String> {
     let tmp = path.with_extension("json.overtok");
     let result = std::fs::write(&tmp, &text)
         .and_then(|()| std::fs::read_to_string(&tmp))
-        .map_err(|_| "write".to_string())
+        .map_err(report::io("write"))
         .and_then(|back| {
             serde_json::from_str::<Value>(&back)
                 .map(|_| ())
                 .map_err(|_| "write".to_string())
         })
-        .and_then(|()| std::fs::rename(&tmp, path).map_err(|_| "write".to_string()));
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(report::io("write")));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -243,19 +277,20 @@ fn write_file(path: &Path, doc: &Value) -> Result<(), String> {
 }
 
 fn read_doc(path: &Path) -> Result<Value, String> {
-    serde_json::from_str(&std::fs::read_to_string(path).map_err(|_| "shape")?)
+    serde_json::from_str(&std::fs::read_to_string(path).map_err(report::io("shape"))?)
         .map_err(|_| "shape".into())
 }
 
 /// A copy of the file as LIVE Studio left it, kept in case a setup has to be put right by hand
 /// (the newest few; undo doesn't need them).
 fn keep_copy(dir: &Path, doc: &Value) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|_| "write")?;
+    std::fs::create_dir_all(dir).map_err(report::io("write"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let text = serde_json::to_string(doc).map_err(|_| "write")?;
-    std::fs::write(dir.join(format!("services-{stamp}.json")), text).map_err(|_| "write")?;
+    std::fs::write(dir.join(format!("services-{stamp}.json")), text)
+        .map_err(report::io("write"))?;
     let all = backups(dir);
     for old in all.iter().take(all.len().saturating_sub(BACKUPS_KEPT)) {
         let _ = std::fs::remove_file(old);
@@ -300,6 +335,7 @@ fn with_studio_closed(
         step("opening");
         studio.launch(exe)
     };
+    note(|facts| facts.reopened = Some(open));
     result.map(|()| open)
 }
 
@@ -324,13 +360,16 @@ fn refuse_if_live(app: &AppHandle) -> Result<(), String> {
         .lock()
         .map(|live| *live)
         .unwrap_or(None);
+    note(|facts| facts.overtok_live = overtok);
     if overtok == Some(true) {
         return Err("live".into());
     }
     if !running() {
         return Ok(());
     }
-    match socket::is_live() {
+    let studio = socket::is_live();
+    note(|facts| facts.studio_live = studio);
+    match studio {
         Some(true) => Err("live".into()),
         Some(false) => Ok(()),
         None if overtok == Some(false) => Ok(()),
@@ -380,7 +419,7 @@ fn step(app: &AppHandle, name: &str) {
 pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
     tauri::async_runtime::spawn_blocking(move || {
         let file = data_file();
-        let doc = file.as_deref().and_then(|path| read_doc(path).ok());
+        let (doc, unread) = report::noted(|| file.as_deref().and_then(|path| read_doc(path).ok()));
         let running = running();
         let overtok_live = app
             .state::<crate::updater::Updates>()
@@ -398,6 +437,7 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
             game: doc
                 .as_ref()
                 .is_some_and(|doc| scene::has_setup_source(doc, Link::Game)),
+            unread: unread.io.filter(|kind| kind != "NotFound"),
             version: version(),
         }
     })
@@ -409,6 +449,7 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
         known: false,
         can_undo: false,
         game: false,
+        unread: None,
         version: None,
     })
 }
@@ -422,20 +463,23 @@ pub async fn live_studio_set_up(
     url: String,
     canvas: Canvas,
 ) -> Result<bool, String> {
+    report::forget();
     tauri::async_runtime::spawn_blocking(move || {
         check_link(&url)?;
         let file = data_file().filter(|p| p.exists()).ok_or("not_installed")?;
-        let copies = backups_dir(&app)?;
         one_at_a_time(|| {
-            refuse_if_live(&app)?;
-            let id = new_id();
-            with_studio_closed(
-                &Installed,
-                &file,
-                Some(&copies),
-                &|name| step(&app, name),
-                &|doc| scene::add_source(doc, &url, canvas, &id),
-            )
+            report::kept(|| {
+                let copies = backups_dir(&app)?;
+                refuse_if_live(&app)?;
+                let id = new_id();
+                with_studio_closed(
+                    &Installed,
+                    &file,
+                    Some(&copies),
+                    &|name| step(&app, name),
+                    &|doc| scene::add_source(doc, &url, canvas, &id),
+                )
+            })
         })
     })
     .await
@@ -448,13 +492,16 @@ pub async fn live_studio_set_up(
 /// `write`.
 #[tauri::command]
 pub async fn live_studio_undo(app: AppHandle, link: Option<Link>) -> Result<bool, String> {
+    report::forget();
     let link = link.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let file = data_file().filter(|p| p.exists()).ok_or("no_backup")?;
         one_at_a_time(|| {
-            refuse_if_live(&app)?;
-            with_studio_closed(&Installed, &file, None, &|name| step(&app, name), &|doc| {
-                scene::remove_setup_source(doc, link)
+            report::kept(|| {
+                refuse_if_live(&app)?;
+                with_studio_closed(&Installed, &file, None, &|name| step(&app, name), &|doc| {
+                    scene::remove_setup_source(doc, link)
+                })
             })
         })
     })

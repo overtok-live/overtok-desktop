@@ -1,0 +1,3 @@
+{"SourceService":{"state":{"scenes":[{"id":"v1","orientation":"vertical"}],"currentScene":"v1","sceneSource":{"v1":{"order":["cut","typed"],"data":{
+"cut":{"id":"cut","type":"browser","payload":{"url":"https://app.overtok.live/o/test","enableCustomResolution":true,"cx":1080,"cy":1920}},
+"typed":{"id":"typed","type":"browser","payload":{"url":"https://app.overtok.live/o/test","enableCustomResolution":true,"cx":540,"cy":960}}}}}}}}
