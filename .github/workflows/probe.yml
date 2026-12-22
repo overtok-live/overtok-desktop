@@ -1,0 +1,32 @@
+name: Probe
+on:
+  push:
+    branches: ["test/link-size"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: A 1080p screen
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Open the stand-in for LIVE Studio
+        run: |
+          npm install --prefix $env:RUNNER_TEMP/e electron@39.5.1
+          Copy-Item -Recurse $env:RUNNER_TEMP/e/node_modules/electron/dist $env:RUNNER_TEMP/studio
+          Rename-Item $env:RUNNER_TEMP/studio/electron.exe "TikTok LIVE Studio.exe"
+          New-Item -ItemType Directory -Force "$env:APPDATA/TikTok LIVE Studio/TTStore"
+          Copy-Item rig/services.json "$env:APPDATA/TikTok LIVE Studio/TTStore/services.json"
+          Start-Process "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig"
+          Start-Sleep 8
+          Get-Content rig/sizes.log
+      - name: Probe
+        run: |
+          ./rig/probe.ps1
+          Start-Sleep 3
+          Get-Content rig/sizes.log -Tail 2
