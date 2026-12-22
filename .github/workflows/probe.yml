@@ -22,19 +22,7 @@ jobs:
           Rename-Item $env:RUNNER_TEMP/studio/electron.exe "TikTok LIVE Studio.exe"
           New-Item -ItemType Directory -Force "$env:APPDATA/TikTok LIVE Studio/TTStore"
           Copy-Item rig/services.json "$env:APPDATA/TikTok LIVE Studio/TTStore/services.json"
-          Start-Process "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig"
-          Start-Sleep 8
+          foreach ($scale in "1", "1.25", "1.5") {
+            Start-Process -Wait "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig", "--force-device-scale-factor=$scale"
+          }
           Get-Content rig/sizes.log
-      - name: Resize at normal rights, then as administrator
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File rig/probe.ps1
-          Copy-Item "$env:RUNNER_TEMP/resize.exe" "$env:RUNNER_TEMP/normal.exe"
-          icacls "$env:RUNNER_TEMP/normal.exe" /setintegritylevel medium
-          "PROBE normal rights"
-          & "$env:RUNNER_TEMP/normal.exe"
-          Start-Sleep 3
-          Get-Content rig/sizes.log -Tail 3
-          "PROBE administrator"
-          & "$env:RUNNER_TEMP/resize.exe"
-          Start-Sleep 3
-          Get-Content rig/sizes.log -Tail 3
