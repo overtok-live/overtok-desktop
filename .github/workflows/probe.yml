@@ -28,5 +28,5 @@ jobs:
       - name: Probe
         run: |
           ./rig/probe.ps1
-          Start-Sleep 3
-          Get-Content rig/sizes.log -Tail 2
+          Start-Sleep 12
+          Get-Content rig/sizes.log -Tail 6

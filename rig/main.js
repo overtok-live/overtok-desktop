@@ -16,7 +16,7 @@ const open = (id, width, height) => {
 app.whenReady().then(() => {
   const { size, workAreaSize, scaleFactor } = screen.getPrimaryDisplay();
   log(`screen ${size.width}x${size.height} work ${workAreaSize.width}x${workAreaSize.height} scale ${scaleFactor}`);
-  const wins = { cut: open("cut", 1080, 1920), typed: open("typed", 540, 960) };
+  const wins = { cut: open("cut", 1080, 1920), typed: open("typed", 540, 960), own: open("own", 1080, 1920) };
   const sizes = async (when) => {
     for (const [name, win] of Object.entries(wins)) {
       const page = await win.webContents.executeJavaScript("innerWidth + 'x' + innerHeight");
@@ -26,6 +26,7 @@ app.whenReady().then(() => {
   setTimeout(async () => {
     await sizes("opened");
     await wins.cut.webContents.executeJavaScript("window.resizeTo(1080, 1920)", true);
+    wins.own.setMaximumSize(16384, 16384); wins.own.setSize(1080, 1920);
     setTimeout(async () => { await sizes("after the page's own resizeTo"); setInterval(() => sizes("now"), 2000); }, 1000);
   }, 3000);
 });

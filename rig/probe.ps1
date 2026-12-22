@@ -19,7 +19,7 @@ public class P {
       string name=""; try{ name=System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; }catch{}
       if(name.Contains("LIVE Studio")) { Console.WriteLine("PROBE "+h+" class="+c+" title='"+t+"' visible="+IsWindowVisible(h)+" style="+GetLong(h,-16).ToString("x")+" ex="+GetLong(h,-20).ToString("x")+" "+Size(h)); if(t.ToString().Contains("browser_cut")) ours.Add(h);} return true; }, IntPtr.Zero);
     Console.WriteLine("PROBE titled windows: "+ours.Count);
-    foreach(var h in ours) foreach(uint f in new uint[]{0x4216,0x0216,0x0616,0x0236}) {
+    foreach(var h in ours) foreach(uint f in new uint[]{0x4616}) {
       bool ok=SetWindowPos(h,IntPtr.Zero,0,0,1080,1920,f); int e=Marshal.GetLastWin32Error(); Thread.Sleep(1500);
       Console.WriteLine("PROBE flags "+f.ToString("x")+" ok="+ok+" err="+e+" -> "+Size(h)); }
   }
