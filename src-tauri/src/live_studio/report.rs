@@ -2,6 +2,7 @@
 //! for it after a setup or an undo and sends it with the result. Never a path (a folder can hold
 //! the person's name), a link or anything from LIVE Studio's file.
 
+use super::cameras::Turn;
 use serde::Serialize;
 use std::cell::RefCell;
 use std::process::Output;
@@ -29,6 +30,11 @@ pub struct Facts {
     /// The processes still there when the app gave up waiting.
     pub processes_left: Option<usize>,
     pub reopened: Option<bool>,
+    /// OBS as LIVE Studio's camera: how many such sources, and how each one flipped or turned was
+    /// before it was set straight (`cameras.rs`); on an undo, how many went back.
+    pub obs_cameras: Option<usize>,
+    pub obs_cameras_fixed: Vec<Turn>,
+    pub obs_cameras_restored: Option<usize>,
     /// Why a file couldn't be read or written.
     pub io: Option<String>,
 }

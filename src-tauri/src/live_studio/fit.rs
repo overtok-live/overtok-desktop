@@ -40,7 +40,8 @@ fn shrunk(now: Size, want: Size, monitor: Size) -> bool {
     (wide || tall) && (wide || as_asked(now.0, want.0)) && (tall || as_asked(now.1, want.1))
 }
 
-/// Whether a window could be a shrunk one, before LIVE Studio's file is read for its size.
+/// Whether a window could be a shrunk one, before LIVE Studio's file is read for its size. One as
+/// long as the monitor because it was asked to be passes too (1920 × 1080 on a 1080p one).
 fn suspect(now: Size, monitor: Size) -> bool {
     shrunk_side(now.0, i32::MAX, monitor.0) || shrunk_side(now.1, i32::MAX, monitor.1)
 }
@@ -54,6 +55,23 @@ fn wanted(doc: &Value, source: &str, dpi: u32) -> Option<Size> {
     Some((pixels(w), pixels(h)))
 }
 
+/// Times a window is resized before it's left alone (LIVE Studio runs as administrator, or something
+/// keeps shrinking it).
+const TRIES: u8 = 3;
+
+/// A shrunk window: the size it asks for, and how many times it was given it.
+type Shrunk = (Size, u8);
+
+/// Whether to resize a window found shrunk from `want`, and what to remember of it. Only one that
+/// was shrunk from the same size at the look before: LIVE Studio may be changing the source now.
+fn decide(before: Option<Shrunk>, want: Size) -> (bool, Shrunk) {
+    match before {
+        Some((asked, tries)) if asked == want && tries < TRIES => (true, (want, tries + 1)),
+        Some((asked, tries)) if asked == want => (false, (want, tries)),
+        _ => (false, (want, 0)),
+    }
+}
+
 #[cfg(windows)]
 pub use watch::start;
 #[cfg(all(windows, test))]
@@ -61,10 +79,11 @@ use watch::Watch;
 
 #[cfg(windows)]
 mod watch {
-    use super::{shrunk, source_of, suspect, wanted, Size};
+    use super::{decide, shrunk, source_of, suspect, wanted, Shrunk, Size};
     use crate::live_studio::{data_file, read_doc, EXE};
+    use serde_json::Value;
     use std::collections::HashMap;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
     use windows::core::{BOOL, PWSTR};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
@@ -84,9 +103,6 @@ mod watch {
     };
 
     const EVERY: Duration = Duration::from_secs(2);
-    /// Times a window is resized before it's left alone (LIVE Studio runs as administrator, or
-    /// something keeps shrinking it).
-    const TRIES: u8 = 3;
 
     /// Watches LIVE Studio's Overtok windows for as long as the app runs.
     pub fn start() {
@@ -101,49 +117,60 @@ mod watch {
             });
     }
 
-    /// The shrunk windows seen so far, by window: the size each asks for and the times it was given.
     #[derive(Default)]
     pub struct Watch {
-        seen: HashMap<isize, (Size, u8)>,
+        /// The windows found shrunk at the last look.
+        pub(super) seen: HashMap<isize, Shrunk>,
+        /// LIVE Studio's file and when it was written, kept while a window could be a shrunk one:
+        /// it's read again only once it changes.
+        file: Option<(SystemTime, Value)>,
     }
 
     impl Watch {
-        /// One look at every window. One found shrunk is resized at the next look, if it's shrunk
-        /// from the same size still: LIVE Studio may be changing the source right now.
+        /// One look at every window. One found shrunk is resized at the next look (`decide`).
         pub fn look(&mut self) {
             // Real pixels, whatever each monitor's scaling.
             // SAFETY: sets this thread's own mode.
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-            let mut doc = None;
             let before = std::mem::take(&mut self.seen);
-            for (window, title) in overtok_windows() {
+            let suspects: Vec<_> = overtok_windows()
+                .into_iter()
+                .filter_map(|(window, title)| Some((window, title, measure(window)?)))
+                .filter(|(_, _, (now, monitor, _))| suspect(*now, *monitor))
+                .collect();
+            if suspects.is_empty() {
+                self.file = None;
+                return;
+            }
+            self.read();
+            let Some((_, doc)) = &self.file else { return };
+            for (window, title, (now, monitor, dpi)) in suspects {
                 let key = window.0 as isize;
-                let Some((now, monitor, dpi)) = measure(window) else {
-                    continue;
-                };
-                if !suspect(now, monitor) {
-                    continue;
-                }
-                let doc = doc.get_or_insert_with(|| data_file().and_then(|p| read_doc(&p).ok()));
-                let Some(want) = doc
-                    .as_ref()
-                    .zip(source_of(&title))
-                    .and_then(|(doc, id)| wanted(doc, id, dpi))
+                let Some(want) = source_of(&title)
+                    .and_then(|id| wanted(doc, id, dpi))
                     .filter(|want| shrunk(now, *want, monitor))
                 else {
                     continue;
                 };
-                let tries = match before.get(&key) {
-                    Some((asked, tries)) if *asked == want => {
-                        if *tries < TRIES {
-                            resize(window, now, want);
-                        }
-                        tries.saturating_add(1)
-                    }
-                    _ => 0,
-                };
-                self.seen.insert(key, (want, tries));
+                let (give, next) = decide(before.get(&key).copied(), want);
+                if give {
+                    resize(window, now, want);
+                }
+                self.seen.insert(key, next);
             }
+        }
+
+        /// LIVE Studio's file as it is now.
+        fn read(&mut self) {
+            let Some(path) = data_file() else {
+                self.file = None;
+                return;
+            };
+            let written = std::fs::metadata(&path).and_then(|of| of.modified()).ok();
+            if written.is_some() && written == self.file.as_ref().map(|(at, _)| *at) {
+                return;
+            }
+            self.file = written.zip(read_doc(&path).ok());
         }
     }
 
@@ -301,6 +328,33 @@ mod tests {
         assert!(suspect((1920, 1020), HD));
         assert!(!suspect((1080, 1920), HD));
         assert!(!suspect((800, 600), HD));
+        // As asked, and as long as the monitor: the file says it isn't shrunk.
+        for (size, monitor) in [
+            ((1920, 1080), HD),
+            ((1080, 1920), (3840, 2160)),
+            ((1080, 1920), (1080, 1920)),
+        ] {
+            assert!(suspect(size, monitor));
+            assert!(!shrunk(size, size, monitor));
+        }
+    }
+
+    #[test]
+    fn resizes_at_the_second_look_three_times_at_most() {
+        let want = (1080, 1920);
+        let mut seen = None;
+        let given: Vec<bool> = (0..6)
+            .map(|_| {
+                let (give, next) = decide(seen, want);
+                seen = Some(next);
+                give
+            })
+            .collect();
+        assert_eq!(given, [false, true, true, true, false, false]);
+        // Another size typed in LIVE Studio: from the start.
+        let (give, next) = decide(seen, (1080, 1600));
+        assert_eq!((give, next), (false, ((1080, 1600), 0)));
+        assert!(decide(Some(next), (1080, 1600)).0);
     }
 
     #[test]
@@ -327,9 +381,12 @@ mod real {
     #[ignore = "needs a LIVE Studio window on this computer"]
     fn gives_a_shrunk_link_its_size() {
         let mut watch = Watch::default();
-        for _ in 0..3 {
-            watch.look();
+        watch.look();
+        assert!(!watch.seen.is_empty(), "no Link is cut on this computer");
+        for _ in 0..2 {
             std::thread::sleep(std::time::Duration::from_secs(1));
+            watch.look();
         }
+        assert!(watch.seen.is_empty(), "still cut: {:?}", watch.seen);
     }
 }

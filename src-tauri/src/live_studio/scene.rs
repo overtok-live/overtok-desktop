@@ -66,7 +66,7 @@ impl Link {
     }
 
     /// The name the source carries in LIVE Studio's list.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Link::Scene => "Overtok",
             Link::Game => "Overtok game",
