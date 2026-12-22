@@ -25,16 +25,16 @@ jobs:
           Start-Process "$env:RUNNER_TEMP/studio/TikTok LIVE Studio.exe" -ArgumentList "$pwd/rig"
           Start-Sleep 8
           Get-Content rig/sizes.log
-      - name: At normal rights, as the app runs
+      - name: Resize at normal rights, then as administrator
         run: |
-          $low = "$env:RUNNER_TEMP/normal.exe"
-          Copy-Item "$env:WINDIR/System32/WindowsPowerShell/v1.0/powershell.exe" $low
-          icacls $low /setintegritylevel medium
-          & $low -NoProfile -ExecutionPolicy Bypass -File "$pwd/rig/probe.ps1" kill
+          powershell -NoProfile -ExecutionPolicy Bypass -File rig/probe.ps1
+          Copy-Item "$env:RUNNER_TEMP/resize.exe" "$env:RUNNER_TEMP/normal.exe"
+          icacls "$env:RUNNER_TEMP/normal.exe" /setintegritylevel medium
+          "PROBE normal rights"
+          & "$env:RUNNER_TEMP/normal.exe"
           Start-Sleep 3
           Get-Content rig/sizes.log -Tail 3
-      - name: As administrator, as the test ran
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$pwd/rig/probe.ps1"
+          "PROBE administrator"
+          & "$env:RUNNER_TEMP/resize.exe"
           Start-Sleep 3
           Get-Content rig/sizes.log -Tail 3
