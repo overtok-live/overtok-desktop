@@ -80,7 +80,7 @@ mod watch {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
         SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOZORDER,
+        SWP_NOSENDCHANGING, SWP_NOZORDER,
     };
 
     const EVERY: Duration = Duration::from_secs(2);
@@ -224,7 +224,8 @@ mod watch {
     }
 
     /// Gives the window's page its size, in place, without bringing the window forward or waiting
-    /// for LIVE Studio to answer.
+    /// for LIVE Studio to answer. Without `SWP_NOSENDCHANGING` the window is asked first, and it
+    /// holds a size from another program to the monitor again (seen on Windows, 2026-12-22).
     fn resize(window: HWND, now: Size, want: Size) {
         let mut outer = RECT::default();
         // SAFETY: plain calls on a window that may have closed by now, which they answer with an
@@ -242,7 +243,12 @@ mod watch {
                 0,
                 want.0 + w - now.0,
                 want.1 + h - now.1,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                SWP_NOMOVE
+                    | SWP_NOZORDER
+                    | SWP_NOOWNERZORDER
+                    | SWP_NOACTIVATE
+                    | SWP_NOSENDCHANGING
+                    | SWP_ASYNCWINDOWPOS,
             );
         }
     }
