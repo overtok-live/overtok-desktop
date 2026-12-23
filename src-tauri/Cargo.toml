@@ -1,6 +1,6 @@
 [package]
 name = "overtok-desktop"
-version = "0.1.16"
+version = "0.1.17"
 description = "Overtok for the desktop: the dashboard in its own window, in the tray, updating itself."
 authors = ["Overtok"]
 edition = "2021"
@@ -34,11 +34,12 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 cpal = "0.18"
 
 # The game link from the app (game_frames.rs): WebKit's snapshot of the game, as a JPEG. The same
-# crates and versions Tauri's webview already builds on, with the few more bindings it needs.
+# crates and versions Tauri's webview already builds on, with the few more bindings it needs. Core
+# Foundation's are also for Accessibility (live_studio/fill_mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSError", "NSValue", "NSData"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWindow", "NSResponder", "NSGraphics"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
@@ -46,9 +47,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 # What Spotify is playing (now_playing.rs): Windows' media controls (SMTC), and their cover shrunk
 # to a small JPEG with Windows' own imaging. LIVE Studio (live_studio/): its processes, opening it
-# again, and the monitor its Links have to fit.
+# again, the monitor its Links have to fit, and its Fill screen setting pressed (UI Automation).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Foundation", "Graphics_Imaging", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Foundation", "Graphics_Imaging", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: Spotify's MPRIS player over D-Bus (now_playing.rs).
 [target.'cfg(target_os = "linux")'.dependencies]

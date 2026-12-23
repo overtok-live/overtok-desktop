@@ -21,13 +21,21 @@ pub fn sound_url(channel: &Channel, page: &str) -> Option<Url> {
         return None;
     }
     let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
-    let token_ok = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let token_ok = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
     if parts.len() != 3 || parts[0] != "o" || !token_ok(parts[1]) || parts[2] != "sound" {
         return None;
     }
     let mut clean = Url::parse(&channel.app_origin()).ok()?;
     clean.set_path(url.path());
-    clean.set_query(Some(if crate::app_audio::tap_enabled() { "app=1&tap=1" } else { "app=1" }));
+    clean.set_query(Some(if crate::app_audio::tap_enabled() {
+        "app=1&tap=1"
+    } else {
+        "app=1"
+    }));
     Some(clean)
 }
 
@@ -89,7 +97,10 @@ const MAX_CHUNK: usize = 64 * 1024;
 /// what rate. Answers whether it's heard: false, and the page plays it itself (from WebView2).
 /// Only the sound window may call it (its capability).
 #[tauri::command]
-pub fn app_audio(request: tauri::ipc::Request<'_>, audio: State<'_, AppAudio>) -> Result<bool, String> {
+pub fn app_audio(
+    request: tauri::ipc::Request<'_>,
+    audio: State<'_, AppAudio>,
+) -> Result<bool, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("body".into());
     };
@@ -140,8 +151,15 @@ mod tests {
     #[test]
     fn plays_only_the_dashboards_sound_page() {
         let ok = sound_url(&prod(), "https://app.overtok.live/o/abc_D-1/sound?x=1").unwrap();
-        let query = if crate::app_audio::tap_enabled() { "app=1&tap=1" } else { "app=1" };
-        assert_eq!(ok.as_str(), format!("https://app.overtok.live/o/abc_D-1/sound?{query}"));
+        let query = if crate::app_audio::tap_enabled() {
+            "app=1&tap=1"
+        } else {
+            "app=1"
+        };
+        assert_eq!(
+            ok.as_str(),
+            format!("https://app.overtok.live/o/abc_D-1/sound?{query}")
+        );
         assert!(sound_url(&prod(), "https://evil.example/o/abc/sound").is_none());
         assert!(sound_url(&prod(), "https://app.overtok.live/o/abc").is_none());
         assert!(sound_url(&prod(), "https://app.overtok.live/o/abc/scene").is_none());

@@ -1,1 +1,1 @@
-On Windows, setting up TikTok LIVE Studio now takes one click: say Yes when Windows asks, and Overtok closes LIVE Studio, adds your overlays and opens it again. When your overlays are the wrong size there, **Fix it** puts them right the same way.
+Overtok now sets TikTok LIVE Studio to **Fill screen** when it sets LIVE Studio up, so your LIVE fills the phone and your overlays sit at its edges. On a Mac, your Mac asks once to allow it: click **Open System Settings**, then turn on **Overtok**.

@@ -7,11 +7,14 @@
 //! LIVE Studio since. On Windows, where LIVE Studio runs as administrator, closing it and opening it
 //! again takes the streamer's yes (`allowed.rs`). A setup also sets OBS straight where it's a camera there (`cameras.rs`), and on
 //! Windows, where LIVE Studio cuts a Link taller than the monitor, asks for a shape that fits
-//! (`fit.rs`). Windows and macOS; LIVE Studio has no Linux build.
+//! (`fit.rs`) and has LIVE Studio fill the phone's screen (`fill.rs`). Windows and macOS; LIVE Studio has no Linux build.
 
 #[cfg(windows)]
 mod allowed;
 mod cameras;
+mod fill;
+#[cfg(target_os = "macos")]
+mod fill_mac;
 mod fit;
 pub mod report;
 mod scene;
@@ -27,7 +30,7 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -37,7 +40,8 @@ pub use allowed::is_the_copy;
 pub use fit::start as fit_links;
 
 /// How long LIVE Studio gets to quit (it saves first) before the streamer is asked to close it.
-const QUIT_WAIT: Duration = Duration::from_secs(20);
+/// Windows also picks Fill screen first, fifteen seconds at most.
+const QUIT_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 35 } else { 20 });
 /// How long the streamer gets to close it before the app gives up.
 const CLOSE_WAIT: Duration = Duration::from_secs(180);
 /// How long the streamer gets to read what Windows is about to ask: its question covers the app.
@@ -63,6 +67,8 @@ pub struct LiveStudioStatus {
     game: bool,
     /// OBS cameras in it flipped or turned (0.1.13 and newer): a setup sets them straight.
     obs_cameras_turned: usize,
+    /// Fill screen is picked in LIVE Studio (0.1.17 and newer; none when its file couldn't be read).
+    fills_screen: Option<bool>,
     /// Why its file couldn't be read, when it's there and couldn't.
     unread: Option<String>,
     version: Option<String>,
@@ -124,6 +130,22 @@ fn running() -> bool {
     processes() > 0
 }
 
+/// The process of LIVE Studio's app on a Mac.
+#[cfg(target_os = "macos")]
+fn mac_process() -> Option<i32> {
+    let out = quiet(
+        Command::new("/usr/bin/pgrep").args(["-f", "TikTok LIVE Studio.app/Contents/MacOS/"]),
+    )
+    .output()
+    .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// How many LIVE Studio processes there are (it runs several).
 fn processes() -> usize {
     #[cfg(target_os = "macos")]
@@ -180,10 +202,27 @@ trait Studio {
 /// The real LIVE Studio on this computer.
 #[derive(Default)]
 struct Installed {
+    /// Fill screen isn't picked in LIVE Studio yet: the copy picks it before closing it. On a Mac it's
+    /// picked once LIVE Studio is open again (`live_studio_fill`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fill: bool,
     /// The app's copy running as administrator, once the streamer allowed it: it closed LIVE Studio
     /// and opens it again.
     #[cfg(windows)]
     helper: RefCell<Option<allowed::Helper>>,
+}
+
+impl Installed {
+    /// For a setup or a fit, which also has a portrait LIVE fill the phone's screen.
+    fn filling(file: &Path, canvas: Canvas) -> Self {
+        let fill = canvas == Canvas::Portrait
+            && read_doc(file).is_ok_and(|doc| !scene::fills_screen(&doc));
+        Self {
+            fill,
+            #[cfg(windows)]
+            helper: RefCell::default(),
+        }
+    }
 }
 
 impl Studio for Installed {
@@ -231,7 +270,7 @@ impl Studio for Installed {
         let asked = asked || {
             step("allow");
             std::thread::sleep(READ_FIRST);
-            let helper = allowed::ask();
+            let helper = allowed::ask(self.fill);
             let yes = helper.is_some();
             note(|facts| facts.allowed = Some(yes));
             if yes {
@@ -282,8 +321,17 @@ impl Studio for Installed {
         #[cfg(windows)]
         {
             // Opened by the copy, LIVE Studio needs no question of its own.
-            self.helper.take().is_some_and(|helper| helper.open_again())
-                || exe.is_some_and(|exe| win::open(&exe))
+            let helper = self.helper.take();
+            let opened = helper.as_ref().is_some_and(allowed::Helper::open_again);
+            // On its home screen LIVE Studio had no settings to press: the copy waits for the studio.
+            let waits = self.fill
+                && opened
+                && !data_file()
+                    .is_some_and(|file| read_doc(&file).is_ok_and(|doc| scene::fills_screen(&doc)));
+            if waits {
+                *WAITING.lock().unwrap_or_else(|held| held.into_inner()) = helper;
+            }
+            opened || exe.is_some_and(|exe| win::open(&exe))
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -372,6 +420,7 @@ fn with_studio_closed(
         });
         // What LIVE Studio saved as it quit.
         let before = read_doc(file)?;
+        note(|facts| facts.fills_screen = Some(scene::fills_screen(&before)));
         let mut doc = before.clone();
         edit(&mut doc)?;
         if let Some(dir) = copies {
@@ -443,10 +492,32 @@ fn undo(
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 /// Stops the wait for the streamer to close LIVE Studio, if there's one; the setup or undo then
-/// ends with `still_open`, nothing changed.
+/// ends with `still_open`, nothing changed. Stops picking Fill screen too.
 #[tauri::command]
 pub fn live_studio_cancel() {
     CANCELLED.store(true, Ordering::SeqCst);
+    stop_filling();
+}
+
+/// Whose turn it is to pick Fill screen: a run goes on while this is its own number, so a cancel, a
+/// newer run or a setup ends it for good, whatever comes after.
+static FILL_TURN: AtomicU64 = AtomicU64::new(0);
+
+/// The administrator copy waiting for the studio to open after a setup, until nobody wants it.
+#[cfg(windows)]
+static WAITING: std::sync::Mutex<Option<allowed::Helper>> = std::sync::Mutex::new(None);
+
+/// Ends any run picking Fill screen, the copy waiting to do it with it. Before another change to
+/// LIVE Studio, and before an update: the copy is this program running.
+pub fn stop_filling() -> u64 {
+    #[cfg(windows)]
+    drop(
+        WAITING
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .take(),
+    );
+    FILL_TURN.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 /// One setup or undo at a time: a second click while one runs gets `busy`.
@@ -456,6 +527,7 @@ fn one_at_a_time<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("busy".into());
     }
+    stop_filling();
     let result = run();
     BUSY.store(false, Ordering::SeqCst);
     result
@@ -522,7 +594,7 @@ fn new_id() -> String {
 
 /// Where the setup is, for the dashboard's progress: `closing`, `allow` (Windows is asking the
 /// streamer whether the app may close LIVE Studio), `close` (they have to), `adding` or `removing`,
-/// `opening`.
+/// `opening`; for Fill screen, `allowFill` and `fill`.
 fn step(app: &AppHandle, name: &str) {
     let _ = app.emit("live-studio-step", name);
 }
@@ -550,6 +622,7 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
                 .as_ref()
                 .is_some_and(|doc| scene::has_setup_source(doc, Link::Game)),
             obs_cameras_turned: doc.as_ref().map_or(0, |doc| cameras::turned(doc).len()),
+            fills_screen: doc.as_ref().map(scene::fills_screen),
             unread: unread.io.filter(|kind| kind != "NotFound"),
             version: version(),
         }
@@ -563,6 +636,7 @@ pub async fn live_studio_status(app: AppHandle) -> LiveStudioStatus {
         can_undo: false,
         game: false,
         obs_cameras_turned: 0,
+        fills_screen: None,
         unread: None,
         version: None,
     })
@@ -586,7 +660,7 @@ pub async fn live_studio_set_up(
                 let copies = backups_dir(&app)?;
                 refuse_if_live(&app)?;
                 set_up(
-                    &Installed::default(),
+                    &Installed::filling(&file, canvas),
                     &file,
                     &copies,
                     &cameras_file(&app)?,
@@ -613,7 +687,7 @@ pub async fn live_studio_fit(app: AppHandle) -> Result<bool, String> {
                 let copies = backups_dir(&app)?.join("fits");
                 refuse_if_live(&app)?;
                 with_studio_closed(
-                    &Installed::default(),
+                    &Installed::filling(&file, Canvas::Portrait),
                     &file,
                     Some(&copies),
                     &|name| step(&app, name),
@@ -630,6 +704,121 @@ pub async fn live_studio_fit(app: AppHandle) -> Result<bool, String> {
     })
     .await
     .map_err(|_| "write".to_string())?
+}
+
+/// Picks Fill screen in the LIVE Studio that's open, where a setup couldn't: on a Mac, and on Windows
+/// when it wasn't running. The streamer allows it first (step `allowFill`: macOS' Accessibility, or
+/// Windows' question), then it's pressed (step `fill`). Whether it's picked. Errors: `closed` (LIVE
+/// Studio isn't open), `live`, `unsure`, `refused` (or called off), `busy`, `not_installed`. It takes
+/// no turn from a setup or an undo: they go ahead, and end it.
+#[tauri::command]
+pub async fn live_studio_fill(app: AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = data_file().filter(|p| p.exists()).ok_or("not_installed")?;
+        if BUSY.load(Ordering::SeqCst) {
+            return Err("busy".into());
+        }
+        if read_doc(&file).is_ok_and(|doc| scene::fills_screen(&doc)) {
+            return Ok(true);
+        }
+        let turn = stop_filling();
+        let still = || FILL_TURN.load(Ordering::SeqCst) == turn;
+        let picked = pick_fill(&app, &|name| step(&app, name), &still);
+        if still() {
+            picked
+        } else {
+            Err("refused".into())
+        }
+    })
+    .await
+    .map_err(|_| "refused".to_string())?
+}
+
+/// Has macOS ask the streamer to allow Overtok under Accessibility, unless they have.
+#[cfg(target_os = "macos")]
+fn wait_until_allowed(
+    app: &AppHandle,
+    step: &dyn Fn(&str),
+    still: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if fill_mac::allowed() {
+        return Ok(());
+    }
+    step("allowFill");
+    fill_mac::ask(&app.config().identifier);
+    let from = Instant::now();
+    while !fill_mac::allowed() {
+        if !still() || from.elapsed() > CLOSE_WAIT {
+            return Err("refused".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn pick_fill(
+    app: &AppHandle,
+    step: &dyn Fn(&str),
+    still: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    /// A setup opened it a moment ago: its process takes a little to show.
+    const OPENS: Duration = Duration::from_secs(10);
+    let from = Instant::now();
+    let studio = loop {
+        if let Some(studio) = mac_process() {
+            break studio;
+        }
+        if !still() || from.elapsed() > OPENS {
+            return Err("closed".into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    wait_until_allowed(app, step, still)?;
+    step("fill");
+    // Asked right before it's pressed: they may have gone LIVE meanwhile.
+    let refused = RefCell::new(None);
+    let picked = fill_mac::press(studio, still, &|| match refuse_if_live(app) {
+        Ok(()) => true,
+        Err(why) => {
+            refused.replace(Some(why));
+            false
+        }
+    });
+    match refused.into_inner() {
+        Some(why) if !picked => Err(why),
+        _ => Ok(picked),
+    }
+}
+
+#[cfg(windows)]
+fn pick_fill(
+    app: &AppHandle,
+    step: &dyn Fn(&str),
+    still: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    if !running() {
+        return Err("closed".into());
+    }
+    refuse_if_live(app)?;
+    step("allowFill");
+    std::thread::sleep(READ_FIRST);
+    let helper = allowed::ask_to_fill().ok_or("refused")?;
+    step("fill");
+    // The copy ends by itself before this does.
+    let from = Instant::now();
+    while still() && from.elapsed() < CLOSE_WAIT + QUIT_WAIT {
+        if let Some(picked) = helper.picked() {
+            return Ok(picked);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(false)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn pick_fill(_: &AppHandle, _: &dyn Fn(&str), _: &dyn Fn() -> bool) -> Result<bool, String> {
+    Err("closed".into())
 }
 
 /// Takes one setup's source out of LIVE Studio (the overlays' when `link` is missing, as 0.1.10's

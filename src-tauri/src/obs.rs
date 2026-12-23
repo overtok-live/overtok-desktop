@@ -66,7 +66,10 @@ struct Shared {
 
 impl Shared {
     fn new(stream: TcpStream) -> Self {
-        Self { stream: Arc::new(stream), writing: Arc::default() }
+        Self {
+            stream: Arc::new(stream),
+            writing: Arc::default(),
+        }
     }
 }
 
@@ -148,7 +151,8 @@ fn open_socket(url: &Url) -> Result<WebSocket<Shared>, String> {
         "Sec-WebSocket-Protocol",
         OBS_PROTOCOL.parse().expect("a valid header"),
     );
-    let (socket, _) = tungstenite::client(request, Shared::new(stream)).map_err(|_| "unreachable")?;
+    let (socket, _) =
+        tungstenite::client(request, Shared::new(stream)).map_err(|_| "unreachable")?;
     socket.get_ref().stream.set_read_timeout(None).ok();
     Ok(socket)
 }
@@ -277,7 +281,10 @@ fn obs_dirs() -> Vec<PathBuf> {
 
 fn read_settings(dir: &Path) -> Option<ObsSettings> {
     let json = dir.join("plugin_config/obs-websocket/config.json");
-    if let Some(found) = std::fs::read_to_string(json).ok().and_then(|t| parse_json_settings(&t)) {
+    if let Some(found) = std::fs::read_to_string(json)
+        .ok()
+        .and_then(|t| parse_json_settings(&t))
+    {
         return Some(found);
     }
     ["user.ini", "global.ini"]
@@ -389,7 +396,12 @@ mod tests {
         let off = r#"{"auth_required":false,"server_enabled":false,"server_password":"","server_port":4456}"#;
         assert_eq!(
             parse_json_settings(off),
-            Some(ObsSettings { enabled: false, port: 4456, auth: false, password: None })
+            Some(ObsSettings {
+                enabled: false,
+                port: 4456,
+                auth: false,
+                password: None
+            })
         );
         assert_eq!(parse_json_settings("{}"), None);
     }

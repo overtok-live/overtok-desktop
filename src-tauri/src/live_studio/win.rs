@@ -6,18 +6,24 @@
 
 use std::path::Path;
 use std::time::Duration;
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, OpenEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent,
-    WaitForMultipleObjects, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE,
+};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, ShowWindow,
+    SW_RESTORE, SW_SHOWNORMAL,
+};
 
 pub const EXE: &str = "TikTok LIVE Studio.exe";
 
@@ -108,8 +114,89 @@ fn shell(verb: PCWSTR, exe: &str, with: &str) -> bool {
     answer.0 as isize > 32
 }
 
+/// Whether a process has ended.
+pub fn ended(process: u32) -> bool {
+    // SAFETY: opened to be waited for, closed by `Held` after it.
+    unsafe {
+        OpenProcess(PROCESS_SYNCHRONIZE, false, process)
+            .map(Held)
+            .map_or(true, |held| WaitForSingleObject(held.0, 0) == WAIT_OBJECT_0)
+    }
+}
+
+/// LIVE Studio's windows on screen or in the taskbar.
+pub fn windows() -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, all: LPARAM) -> BOOL {
+        // SAFETY: the list `windows` gives below, alive through the call.
+        unsafe { &mut *(all.0 as *mut Vec<HWND>) }.push(window);
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the list lives through the call, which ends before it returns.
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut all as isize)) };
+    let studio = processes();
+    all.retain(|window| {
+        let mut process = 0;
+        // SAFETY: a window that's gone by now answers with nothing.
+        unsafe {
+            GetWindowThreadProcessId(*window, Some(&raw mut process));
+            IsWindowVisible(*window).as_bool() && studio.contains(&process)
+        }
+    });
+    all
+}
+
+/// Its main window: the largest one, or the one it was put away in the taskbar with.
+pub fn main_window() -> Option<HWND> {
+    let area = |window: &HWND| {
+        // SAFETY: as above.
+        if unsafe { IsIconic(*window) }.as_bool() {
+            return i64::MAX;
+        }
+        rect(*window).map_or(0, |r| {
+            i64::from(r.right - r.left) * i64::from(r.bottom - r.top)
+        })
+    };
+    windows().into_iter().max_by_key(area)
+}
+
+/// Brings a window back from the taskbar: put away, its buttons have no place.
+pub fn bring_back(window: HWND) {
+    // SAFETY: as above.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+    }
+}
+
+/// Has Windows tell this program windows' places in real pixels. Without it, one started before its
+/// own windows gets them shrunk by the monitor's scaling, while UI Automation's stay real.
+pub fn see_real_pixels() {
+    // SAFETY: a setting of this process; refused (and left as it is) once it was made.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// A window's monitor scaling (1 at 100 %).
+pub fn scale(window: HWND) -> f64 {
+    // SAFETY: as above.
+    let dpi = unsafe { GetDpiForWindow(window) };
+    f64::from(dpi.max(96)) / 96.0
+}
+
+fn rect(window: HWND) -> Option<RECT> {
+    let mut at = RECT::default();
+    // SAFETY: the rectangle lives through the call.
+    unsafe { GetWindowRect(window, &raw mut at) }.ok()?;
+    Some(at)
+}
+
 /// Something one process tells another, once: a named event that stays up.
 pub struct Signal(Held);
+
+// SAFETY: an event's handle is the process's, good on any thread, and Windows takes the calls on it
+// from all of them at once.
+unsafe impl Send for Signal {}
 
 impl Signal {
     pub fn new(name: &str) -> Option<Self> {
@@ -118,16 +205,22 @@ impl Signal {
         event.ok().map(|handle| Self(Held(handle)))
     }
 
-    /// Another process's, to wait for.
+    /// Another process's, to wait for or to set.
     pub fn existing(name: &str) -> Option<Self> {
+        let access = SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE;
         // SAFETY: as above.
-        let event = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) };
+        let event = unsafe { OpenEventW(access, false, &HSTRING::from(name)) };
         event.ok().map(|handle| Self(Held(handle)))
     }
 
     pub fn set(&self) -> bool {
         // SAFETY: the handle is open as long as `self`.
         unsafe { SetEvent(self.0 .0) }.is_ok()
+    }
+
+    pub fn is_up(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { WaitForSingleObject(self.0 .0, 0) == WAIT_OBJECT_0 }
     }
 }
 

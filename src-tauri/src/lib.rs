@@ -109,7 +109,11 @@ fn get_autostart(app: AppHandle) -> bool {
 #[tauri::command]
 fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     let launch = app.autolaunch();
-    let result = if enabled { launch.enable() } else { launch.disable() };
+    let result = if enabled {
+        launch.enable()
+    } else {
+        launch.disable()
+    };
     result.map_err(|err| err.to_string())
 }
 
@@ -122,7 +126,9 @@ fn handle_links(app: &AppHandle, links: &[Url]) {
     let channel = app.state::<Channel>();
     let expected = app.state::<PendingSignIn>().0.lock().unwrap().clone();
     for link in links {
-        if let Some(ticket) = signin::parse_deep_link(link.as_str(), channel.scheme, expected.as_deref()) {
+        if let Some(ticket) =
+            signin::parse_deep_link(link.as_str(), channel.scheme, expected.as_deref())
+        {
             *app.state::<PendingSignIn>().0.lock().unwrap() = None;
             if let (Some(window), Ok(url)) = (
                 app.get_webview_window("main"),
@@ -140,7 +146,9 @@ fn handle_links(app: &AppHandle, links: &[Url]) {
 /// Windows program from `overtok-desktop.exe` to `Overtok.exe` (what LIVE Studio's list shows),
 /// and the installer deletes the old one.
 fn first_run(app: &AppHandle) {
-    let Ok(dir) = app.path().app_config_dir() else { return };
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
     let marker = dir.join("first-run-done");
     if marker.exists() {
         if app.autolaunch().is_enabled().unwrap_or(false) {
@@ -156,7 +164,11 @@ fn first_run(app: &AppHandle) {
 fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let channel = app.state::<Channel>().inner().clone();
     let gate = channel.clone();
-    let title = if channel.name == "dev" { "Overtok Dev" } else { "Overtok" };
+    let title = if channel.name == "dev" {
+        "Overtok Dev"
+    } else {
+        "Overtok"
+    };
     let opener = app.clone();
     let popups = app.clone();
     // The in-app camera feeds a browser source while OBS or LIVE Studio covers the dashboard.
@@ -315,6 +327,7 @@ pub fn run() {
             live_studio::live_studio_set_up,
             live_studio::live_studio_undo,
             live_studio::live_studio_fit,
+            live_studio::live_studio_fill,
             live_studio::live_studio_cancel,
             live_studio::report::live_studio_report,
             game_frames::game_frames_start,

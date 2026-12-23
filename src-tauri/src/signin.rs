@@ -52,7 +52,11 @@ mod tests {
     #[test]
     fn takes_the_ticket_of_its_own_link() {
         assert_eq!(
-            parse_deep_link("overtok://signed-in?ticket=abc&state=s1", "overtok", Some("s1")),
+            parse_deep_link(
+                "overtok://signed-in?ticket=abc&state=s1",
+                "overtok",
+                Some("s1")
+            ),
             Some("abc".into())
         );
     }
@@ -63,8 +67,18 @@ mod tests {
         assert_eq!(parse_deep_link(link, "overtok", Some("other")), None);
         assert_eq!(parse_deep_link(link, "overtok", None), None);
         assert_eq!(parse_deep_link(link, "overtok-dev", Some("s1")), None);
-        assert_eq!(parse_deep_link("overtok://elsewhere?ticket=abc&state=s1", "overtok", Some("s1")), None);
-        assert_eq!(parse_deep_link("overtok://signed-in?state=s1", "overtok", Some("s1")), None);
+        assert_eq!(
+            parse_deep_link(
+                "overtok://elsewhere?ticket=abc&state=s1",
+                "overtok",
+                Some("s1")
+            ),
+            None
+        );
+        assert_eq!(
+            parse_deep_link("overtok://signed-in?state=s1", "overtok", Some("s1")),
+            None
+        );
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct Facts {
     /// The processes still there when the app gave up waiting.
     pub processes_left: Option<usize>,
     pub reopened: Option<bool>,
+    /// Fill screen was picked in LIVE Studio once it closed.
+    pub fills_screen: Option<bool>,
     /// The room the monitor gives LIVE Studio's Links (`fit.rs`).
     pub room: Option<(f64, f64)>,
     /// OBS as LIVE Studio's camera: how many such sources, and how each one flipped or turned was

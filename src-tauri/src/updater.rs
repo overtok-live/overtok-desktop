@@ -47,7 +47,10 @@ impl Updates {
     pub fn snapshot(&self) -> UpdateState {
         let state = self.state.lock().unwrap().clone();
         if state.status.is_empty() {
-            UpdateState { status: "idle", ..state }
+            UpdateState {
+                status: "idle",
+                ..state
+            }
         } else {
             state
         }
@@ -103,7 +106,12 @@ pub async fn check(app: AppHandle) {
         }
         Err(_) => publish(
             &app,
-            UpdateState { status: "error", version: Some(update.version), notes: None, required },
+            UpdateState {
+                status: "error",
+                version: Some(update.version),
+                notes: None,
+                required,
+            },
         ),
     }
 }
@@ -118,6 +126,8 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     let Some((update, bytes)) = pending else {
         return Err("nothing to install".into());
     };
+    // The app's copy running as administrator can't be replaced while it waits on LIVE Studio.
+    crate::live_studio::stop_filling();
     update.install(bytes).map_err(|err| err.to_string())?;
     app.restart();
 }

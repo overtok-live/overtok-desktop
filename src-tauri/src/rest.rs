@@ -17,7 +17,10 @@ pub struct Rest {
 
 impl Default for Rest {
     fn default() -> Self {
-        Self { needed: AtomicBool::new(true), in_tray: AtomicBool::new(false) }
+        Self {
+            needed: AtomicBool::new(true),
+            in_tray: AtomicBool::new(false),
+        }
     }
 }
 
@@ -31,9 +34,15 @@ fn apply(app: &AppHandle) {
     if !cfg!(windows) {
         return;
     }
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
     let page: &Webview = window.as_ref();
-    let _ = if app.state::<Rest>().draws() { page.show() } else { page.hide() };
+    let _ = if app.state::<Rest>().draws() {
+        page.show()
+    } else {
+        page.hide()
+    };
 }
 
 /// The window went to the tray, or came back.

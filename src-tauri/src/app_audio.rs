@@ -36,7 +36,12 @@ impl AppAudio {
         } else {
             None
         };
-        Self { wanted, open, worker, mixer }
+        Self {
+            wanted,
+            open,
+            worker,
+            mixer,
+        }
     }
 
     /// On while the sound window is on.
@@ -62,7 +67,11 @@ impl AppAudio {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn spawn(wanted: Arc<AtomicBool>, open: Arc<AtomicBool>, mixer: Arc<Mutex<Mixer>>) -> Option<Thread> {
+fn spawn(
+    wanted: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+    mixer: Arc<Mutex<Mixer>>,
+) -> Option<Thread> {
     use std::{thread, time::Duration};
     thread::Builder::new()
         .name("overtok-app-audio".into())
@@ -119,7 +128,9 @@ mod device {
     impl Sound {
         /// Whether the computer's default output is another device now.
         pub fn moved(&self) -> bool {
-            let now = cpal::default_host().default_output_device().and_then(|d| name_of(&d));
+            let now = cpal::default_host()
+                .default_output_device()
+                .and_then(|d| name_of(&d));
             now.is_some() && now != self.name
         }
     }
@@ -129,7 +140,11 @@ mod device {
     }
 
     /// The mix on the computer's output now, flagging `broken` (and waking `worker`) if it fails.
-    pub fn open(mixer: Arc<Mutex<Mixer>>, broken: Arc<AtomicBool>, worker: Thread) -> Option<Sound> {
+    pub fn open(
+        mixer: Arc<Mutex<Mixer>>,
+        broken: Arc<AtomicBool>,
+        worker: Thread,
+    ) -> Option<Sound> {
         let device = cpal::default_host().default_output_device()?;
         let supported = device.default_output_config().ok()?;
         let format = supported.sample_format();
@@ -146,7 +161,10 @@ mod device {
             _ => None,
         }?;
         stream.play().ok()?;
-        Some(Sound { _stream: stream, name: name_of(&device) })
+        Some(Sound {
+            _stream: stream,
+            name: name_of(&device),
+        })
     }
 
     fn build<T: SizedSample + FromSample<f32> + Send + 'static>(

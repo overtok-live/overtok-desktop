@@ -33,6 +33,7 @@
     "allow-live-studio-set-up",
     "allow-live-studio-undo",
     "allow-live-studio-fit",
+    "allow-live-studio-fill",
     "allow-live-studio-cancel",
     "allow-live-studio-report",
     "allow-game-frames-start",

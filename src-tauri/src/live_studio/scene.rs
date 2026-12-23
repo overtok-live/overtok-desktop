@@ -127,6 +127,14 @@ pub fn known_shape(doc: &Value) -> bool {
     scenes_ok && sources_ok && state.get("currentScene").and_then(Value::as_str).is_some()
 }
 
+/// Whether LIVE Studio fills a phone's screen with a portrait LIVE (its Screen adaptation, as TikTok
+/// last told it): with nothing picked, TikTok shows a Gaming LIVE whole between two black bars.
+pub fn fills_screen(doc: &Value) -> bool {
+    doc.pointer("/StreamSetting/state/portraitCropRatio")
+        .and_then(Value::as_u64)
+        == Some(1)
+}
+
 /// Overtok pages under `/o/` that aren't a scene: the camera's and the games' private video links,
 /// and the version check.
 const NOT_SCENES: [&str; 3] = ["camera-link", "game-link", "version"];
@@ -462,6 +470,17 @@ mod tests {
         assert_eq!(scene(&doc, "h1")["order"], json!(["cam-h"]));
         // The rest of the file is untouched.
         assert_eq!(doc["PluginService"], json!({ "state": {} }));
+    }
+
+    #[test]
+    fn tells_whether_fill_screen_is_picked() {
+        let with =
+            |ratio: Value| json!({ "StreamSetting": { "state": { "portraitCropRatio": ratio } } });
+        assert!(fills_screen(&with(json!(1))));
+        // Nothing picked, Fit to screen, and a LIVE Studio that doesn't say.
+        assert!(!fills_screen(&with(json!(0))));
+        assert!(!fills_screen(&with(json!(2))));
+        assert!(!fills_screen(&file()));
     }
 
     #[test]

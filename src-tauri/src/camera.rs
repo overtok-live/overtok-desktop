@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{
+    AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
+};
 
 use crate::channel::Channel;
 
@@ -77,7 +79,11 @@ pub fn camera_url(channel: &Channel, page: &str) -> Option<Url> {
         return None;
     }
     let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
-    let token_ok = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let token_ok = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
     if parts.len() != 3 || parts[0] != "o" || !token_ok(parts[1]) || parts[2] != "camera" {
         return None;
     }
@@ -94,7 +100,10 @@ pub fn may_use_camera(channel: &Channel, url: &Url) -> bool {
 /// Size the picture in logical pixels, leaving room for the frame and title bar.
 /// Keep the same limits as the browser popup in camera-window.ts.
 fn camera_size(width: f64, height: f64) -> (f64, f64) {
-    let unit = ((width - 32.0) / 9.0).min((height - 96.0) / 16.0).floor().clamp(20.0, 80.0);
+    let unit = ((width - 32.0) / 9.0)
+        .min((height - 96.0) / 16.0)
+        .floor()
+        .clamp(20.0, 80.0);
     (9.0 * unit, 16.0 * unit)
 }
 
@@ -102,7 +111,11 @@ fn camera_size(width: f64, height: f64) -> (f64, f64) {
 /// that page). Async on purpose: building a window in a synchronous command deadlocks on Windows
 /// (WebView2).
 #[tauri::command]
-pub async fn camera_window(app: AppHandle, channel: State<'_, Channel>, page: String) -> Result<(), String> {
+pub async fn camera_window(
+    app: AppHandle,
+    channel: State<'_, Channel>,
+    page: String,
+) -> Result<(), String> {
     let url = camera_url(&channel, &page).ok_or("not the camera page")?;
     if let Some(window) = app.get_webview_window(LABEL) {
         if window.url().ok().as_ref() != Some(&url) {
@@ -114,10 +127,14 @@ pub async fn camera_window(app: AppHandle, channel: State<'_, Channel>, page: St
         let _ = window.set_focus();
         return Ok(());
     }
-    let (width, height) = app.get_webview_window("main")
+    let (width, height) = app
+        .get_webview_window("main")
         .and_then(|main| main.current_monitor().ok().flatten())
         .map(|monitor| {
-            let size = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+            let size = monitor
+                .work_area()
+                .size
+                .to_logical::<f64>(monitor.scale_factor());
             camera_size(size.width, size.height)
         })
         .unwrap_or((405.0, 720.0));
@@ -148,8 +165,14 @@ pub async fn camera_window(app: AppHandle, channel: State<'_, Channel>, page: St
     if cfg!(windows) {
         // WebView2 takes its switches per data folder, so this window has one of its own (it
         // needs no sign-in: the page's address carries its token).
-        let data = app.path().app_local_data_dir().map_err(|err| err.to_string())?.join("camera");
-        builder = builder.additional_browser_args(KEEP_DRAWING).data_directory(data);
+        let data = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|err| err.to_string())?
+            .join("camera");
+        builder = builder
+            .additional_browser_args(KEEP_DRAWING)
+            .data_directory(data);
     }
     builder.build().map_err(|err| err.to_string())?;
     Ok(())
@@ -193,10 +216,22 @@ mod tests {
     #[test]
     fn gives_the_camera_to_the_camera_page_alone() {
         let page = |url: &str| Url::parse(url).unwrap();
-        assert!(may_use_camera(&prod(), &page("https://app.overtok.live/o/abc/camera")));
+        assert!(may_use_camera(
+            &prod(),
+            &page("https://app.overtok.live/o/abc/camera")
+        ));
         // The dashboard itself, the sound window and other sites never get it from this window.
-        assert!(!may_use_camera(&prod(), &page("https://app.overtok.live/live")));
-        assert!(!may_use_camera(&prod(), &page("https://app.overtok.live/o/abc/sound")));
-        assert!(!may_use_camera(&prod(), &page("https://evil.example/o/abc/camera")));
+        assert!(!may_use_camera(
+            &prod(),
+            &page("https://app.overtok.live/live")
+        ));
+        assert!(!may_use_camera(
+            &prod(),
+            &page("https://app.overtok.live/o/abc/sound")
+        ));
+        assert!(!may_use_camera(
+            &prod(),
+            &page("https://evil.example/o/abc/camera")
+        ));
     }
 }

@@ -35,11 +35,23 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         update.status == "ready",
         None::<&str>,
     )?;
-    let about = MenuItem::with_id(app, "version", format!("Overtok {version}"), false, None::<&str>)?;
+    let about = MenuItem::with_id(
+        app,
+        "version",
+        format!("Overtok {version}"),
+        false,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Overtok", true, None::<&str>)?;
     Menu::with_items(
         app,
-        &[&open, &restart, &PredefinedMenuItem::separator(app)?, &about, &quit],
+        &[
+            &open,
+            &restart,
+            &PredefinedMenuItem::separator(app)?,
+            &about,
+            &quit,
+        ],
     )
 }
 

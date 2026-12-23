@@ -35,6 +35,7 @@ fn main() {
             "live_studio_set_up",
             "live_studio_undo",
             "live_studio_fit",
+            "live_studio_fill",
             "live_studio_cancel",
             "live_studio_report",
             "game_frames_start",

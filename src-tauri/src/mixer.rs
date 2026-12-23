@@ -43,7 +43,9 @@ impl Mixer {
         let stream = self.streams.entry(id).or_default();
         stream.rate = rate;
         let frames = samples.len() / 2;
-        stream.queue.extend(samples[..frames * 2].iter().map(|s| s.clamp(-1.0, 1.0)));
+        stream
+            .queue
+            .extend(samples[..frames * 2].iter().map(|s| s.clamp(-1.0, 1.0)));
         let over = stream.frames().saturating_sub(MAX_QUEUED);
         if over > 0 {
             stream.queue.drain(..over * 2);
@@ -91,7 +93,8 @@ impl Mixer {
                 }
             }
         }
-        self.streams.retain(|_, stream| stream.playing || !stream.queue.is_empty());
+        self.streams
+            .retain(|_, stream| stream.playing || !stream.queue.is_empty());
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -123,7 +126,10 @@ mod tests {
     use super::*;
 
     fn ramp(frames: usize, value: f32) -> Vec<f32> {
-        std::iter::repeat([value, -value]).take(frames).flatten().collect()
+        std::iter::repeat([value, -value])
+            .take(frames)
+            .flatten()
+            .collect()
     }
 
     #[test]
@@ -132,7 +138,10 @@ mod tests {
         mixer.push(1, 48_000, &ramp(1024, 0.5));
         let mut out = vec![0.0; 256 * 2];
         mixer.fill(&mut out, 2, 48_000);
-        assert!(out.iter().all(|s| *s == 0.0), "one chunk isn't enough to start");
+        assert!(
+            out.iter().all(|s| *s == 0.0),
+            "one chunk isn't enough to start"
+        );
         mixer.push(1, 48_000, &ramp(1024, 0.5));
         mixer.fill(&mut out, 2, 48_000);
         assert_eq!(&out[..4], &[0.5, -0.5, 0.5, -0.5]);
@@ -196,7 +205,10 @@ mod tests {
 
     #[test]
     fn reads_the_pages_bytes() {
-        let bytes: Vec<u8> = [0.5f32, -0.25].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let bytes: Vec<u8> = [0.5f32, -0.25]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
         assert_eq!(samples_of(&bytes), vec![0.5, -0.25]);
         assert_eq!(samples_of(&f32::NAN.to_le_bytes()), Vec::<f32>::new());
     }
