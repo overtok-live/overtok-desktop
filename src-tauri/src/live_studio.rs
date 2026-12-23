@@ -188,6 +188,9 @@ fn version() -> Option<String> {
 /// order of the steps is tested with files in a temporary folder.
 trait Studio {
     fn running(&self) -> bool;
+    /// Whether a setup may open it where it was closed: on a Mac always, on Windows once the streamer
+    /// allowed it (`quit` asks).
+    fn opens(&self) -> bool;
     /// Where the running LIVE Studio was started from (Windows: a folder per version).
     fn exe_path(&self) -> Option<String>;
     /// Asks it to quit as its own menu would (it saves its file first) and waits for it. Where the
@@ -206,6 +209,9 @@ struct Installed {
     /// picked once LIVE Studio is open again (`live_studio_fill`).
     #[cfg_attr(not(windows), allow(dead_code))]
     fill: bool,
+    /// A setup's or a fit's, which opens LIVE Studio where it was closed; an undo leaves it closed.
+    #[cfg(windows)]
+    opens: bool,
     /// The app's copy running as administrator, once the streamer allowed it: it closed LIVE Studio
     /// and opens it again.
     #[cfg(windows)]
@@ -220,14 +226,42 @@ impl Installed {
         Self {
             fill,
             #[cfg(windows)]
+            opens: true,
+            #[cfg(windows)]
             helper: RefCell::default(),
         }
+    }
+
+    /// Has Windows ask the streamer whether the app's copy may run as administrator (step `allow`).
+    #[cfg(windows)]
+    fn allow(&self, step: &dyn Fn(&str)) -> bool {
+        step("allow");
+        std::thread::sleep(READ_FIRST);
+        let helper = allowed::ask(self.fill);
+        let yes = helper.is_some();
+        note(|facts| facts.allowed = Some(yes));
+        if yes {
+            // Their answer, even to a setup they had left by then: it goes on.
+            CANCELLED.store(false, Ordering::SeqCst);
+            step("closing");
+        }
+        self.helper.replace(helper);
+        yes
     }
 }
 
 impl Studio for Installed {
     fn running(&self) -> bool {
         running()
+    }
+
+    fn opens(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.helper.borrow().is_some()
+        }
+        #[cfg(not(windows))]
+        cfg!(target_os = "macos")
     }
 
     fn exe_path(&self) -> Option<String> {
@@ -252,6 +286,15 @@ impl Studio for Installed {
         note(|facts| facts.processes = Some(processes_now));
         CANCELLED.store(false, Ordering::SeqCst);
         if processes_now == 0 {
+            // Closed: the same one Yes, to open it once it's set up. After a No it's set up all the
+            // same, and theirs to open; not when they left, or opened it meanwhile.
+            #[cfg(windows)]
+            if self.opens && win::installed().is_some() {
+                let yes = self.allow(step);
+                if CANCELLED.load(Ordering::SeqCst) || (!yes && running()) {
+                    return Err("still_open".into());
+                }
+            }
             return Ok(());
         }
         #[cfg(target_os = "macos")]
@@ -267,20 +310,7 @@ impl Studio for Installed {
         report::quit_answer(&answer);
         let asked = answer.is_ok_and(|out| out.status.success());
         #[cfg(windows)]
-        let asked = asked || {
-            step("allow");
-            std::thread::sleep(READ_FIRST);
-            let helper = allowed::ask(self.fill);
-            let yes = helper.is_some();
-            note(|facts| facts.allowed = Some(yes));
-            if yes {
-                // Their answer, even to a setup they had left by then: LIVE Studio is closing.
-                CANCELLED.store(false, Ordering::SeqCst);
-                step("closing");
-            }
-            self.helper.replace(helper);
-            yes
-        };
+        let asked = asked || self.allow(step);
         let asked_at = Instant::now();
         let gone = |wait: Duration| {
             let from = Instant::now();
@@ -428,8 +458,8 @@ fn with_studio_closed(
         }
         write_file(file, &doc)
     })();
-    // A setup on a Mac opens it by name even if it was closed; otherwise only what was running.
-    let reopen = was_running || (copies.is_some() && cfg!(target_os = "macos"));
+    // A setup opens it even if it was closed; an undo only what was running.
+    let reopen = was_running || (copies.is_some() && studio.opens());
     let open = reopen && {
         step("opening");
         studio.launch(exe)
@@ -875,6 +905,8 @@ mod tests {
         quits: bool,
         /// Windows won't let the app close it: the streamer does.
         by_hand: bool,
+        /// It may be opened where it was closed.
+        opens: bool,
         saves: Option<(PathBuf, Value)>,
         log: RefCell<Vec<String>>,
     }
@@ -885,6 +917,7 @@ mod tests {
                 running: Cell::new(running),
                 quits: true,
                 by_hand: false,
+                opens: false,
                 saves: None,
                 log: RefCell::default(),
             }
@@ -897,6 +930,9 @@ mod tests {
     impl Studio for Fake {
         fn running(&self) -> bool {
             self.running.get()
+        }
+        fn opens(&self) -> bool {
+            self.opens
         }
         fn exe_path(&self) -> Option<String> {
             self.running.get().then(|| "studio.exe".into())
@@ -1038,11 +1074,25 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_opens_a_live_studio_that_was_closed_where_it_may() {
+        for opens in [true, false] {
+            let (dir, file) = folder("closed", &studio_file());
+            let mut fake = Fake::new(false);
+            fake.opens = opens;
+            let open = with_studio_closed(&fake, &file, Some(&dir.join("copies")), &|_| {}, &add);
+            assert_eq!(open, Ok(opens));
+            assert_eq!(fake.log().contains(&"launch".into()), opens);
+            assert_eq!(order(&file), serde_json::json!(["cam", "new-1"]));
+        }
+    }
+
+    #[test]
     fn undo_takes_out_the_setup_and_reopens_only_what_was_running() {
         let mut doc = studio_file();
         add(&mut doc).unwrap();
         let (_dir, file) = folder("undo", &doc);
-        let fake = Fake::new(false);
+        let mut fake = Fake::new(false);
+        fake.opens = true;
         let steps = RefCell::new(Vec::new());
         let open = with_studio_closed(
             &fake,

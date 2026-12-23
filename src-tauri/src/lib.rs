@@ -97,8 +97,8 @@ fn update_state(updates: State<Updates>) -> UpdateState {
 }
 
 #[tauri::command]
-fn install_update(app: AppHandle) -> Result<(), String> {
-    updater::install(&app)
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install_newest(&app).await
 }
 
 #[tauri::command]

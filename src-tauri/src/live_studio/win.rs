@@ -11,6 +11,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WAIT_O
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::Threading::{
     CreateEventW, OpenEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent,
     WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_NAME_WIN32,
@@ -26,6 +27,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const EXE: &str = "TikTok LIVE Studio.exe";
+/// What its shortcuts open: it starts the newest version, each in a folder of its own.
+const LAUNCHER: &str = "TikTok LIVE Studio Launcher.exe";
+/// Where its installer wrote down its folder: the computer's own part of the registry, which only an
+/// administrator changes, so the copy running as one opens nothing else.
+const INSTALLED: PCWSTR =
+    w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\tiktoklivestudio");
 
 /// Closes a handle once it's done with, whatever happens in between.
 struct Held(HANDLE);
@@ -64,6 +71,29 @@ fn named(exe: &str) -> Vec<u32> {
         }
     }
     found
+}
+
+/// LIVE Studio's program where it's installed, running or not.
+pub fn installed() -> Option<String> {
+    let mut folder = [0u16; 1024];
+    let mut size = u32::try_from(size_of_val(&folder)).ok()?;
+    // SAFETY: the folder is written within its size, and ends in a zero.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            INSTALLED,
+            w!("InstallLocation"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(folder.as_mut_ptr().cast()),
+            Some(&raw mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    let end = folder.iter().position(|unit| *unit == 0)?;
+    let program = Path::new(&String::from_utf16_lossy(&folder[..end])).join(LAUNCHER);
+    (program.is_absolute() && program.is_file()).then(|| program.to_string_lossy().into_owned())
 }
 
 /// Where a process's program is.
@@ -262,5 +292,6 @@ mod tests {
     fn finds_a_live_studio_running_as_administrator() {
         let path = processes().into_iter().find_map(path_of).expect("its path");
         assert!(path.ends_with(EXE), "{path}");
+        assert!(installed().expect("its launcher").ends_with(LAUNCHER));
     }
 }
