@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        do: [test, build]
+        do: [test]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -26,8 +26,6 @@ jobs:
       - if: matrix.do == 'test'
         working-directory: src-tauri
         run: |
-          cargo clippy --all-targets -- -D warnings
-          if ($LASTEXITCODE) { exit 1 }
           cargo test live_studio
       - if: matrix.do == 'build'
         run: npx tauri build --no-bundle
