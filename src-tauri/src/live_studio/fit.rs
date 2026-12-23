@@ -363,9 +363,7 @@ mod watch {
             .spawn(move || {
                 let mut looks = Looks::new();
                 loop {
-                    if !running() {
-                        look(&app, &mut looks);
-                    }
+                    look(&app, &mut looks);
                     std::thread::sleep(EVERY);
                 }
             });
@@ -380,7 +378,8 @@ mod watch {
             let written = std::fs::metadata(file).and_then(|of| of.modified()).ok()?;
             Some((written, room()?))
         };
-        if !seen(&file).is_some_and(|now| looks.due(now)) {
+        // The file first: listing every program on the PC costs far more, and most looks end here.
+        if !seen(&file).is_some_and(|now| looks.due(now)) || running() {
             return;
         }
         std::thread::sleep(SETTLE);

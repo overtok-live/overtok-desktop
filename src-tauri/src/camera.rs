@@ -18,7 +18,7 @@ pub const LABEL: &str = "camera";
 
 /// WebView2 stops drawing a window another one covers; OBS and LIVE Studio capture this window
 /// exactly then. The first switch is wry's own default, which setting any argument replaces.
-pub(crate) const KEEP_DRAWING: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
+pub(crate) const KEEP_DRAWING: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
 
 /// When the window was last sent behind the others, while it stays there.
 static TUCKED: Mutex<Option<Instant>> = Mutex::new(None);

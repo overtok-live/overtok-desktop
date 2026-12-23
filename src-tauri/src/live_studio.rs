@@ -600,6 +600,38 @@ pub async fn live_studio_set_up(
     .map_err(|_| "write".to_string())?
 }
 
+/// Gives the Overtok Links already in LIVE Studio the shape and turn this monitor wants, by closing
+/// it and opening it again: what `fit.rs` does whenever it's closed, without waiting for that. For a
+/// size typed over the app's, or a Link LIVE Studio cut. Answers and errors as a setup's.
+#[tauri::command]
+pub async fn live_studio_fit(app: AppHandle) -> Result<bool, String> {
+    report::forget();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = data_file().filter(|p| p.exists()).ok_or("not_installed")?;
+        one_at_a_time(|| {
+            report::kept(|| {
+                let copies = backups_dir(&app)?.join("fits");
+                refuse_if_live(&app)?;
+                with_studio_closed(
+                    &Installed::default(),
+                    &file,
+                    Some(&copies),
+                    &|name| step(&app, name),
+                    &|doc| {
+                        if !scene::known_shape(doc) {
+                            return Err("shape".into());
+                        }
+                        fit::refit(doc, fit::room());
+                        Ok(())
+                    },
+                )
+            })
+        })
+    })
+    .await
+    .map_err(|_| "write".to_string())?
+}
+
 /// Takes one setup's source out of LIVE Studio (the overlays' when `link` is missing, as 0.1.10's
 /// dashboard asks), keeping every other change made since; answers whether LIVE Studio is open
 /// again. Errors: `no_backup` (nothing to undo), `busy`, `live`, `unsure`, `shape`, `still_open`,

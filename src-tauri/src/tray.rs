@@ -11,6 +11,7 @@ const TRAY_ID: &str = "overtok";
 
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        crate::rest::in_tray(app, false);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
