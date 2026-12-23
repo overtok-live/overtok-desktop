@@ -1,6 +1,6 @@
 [package]
 name = "overtok-desktop"
-version = "0.1.14"
+version = "0.1.16"
 description = "Overtok for the desktop: the dashboard in its own window, in the tray, updating itself."
 authors = ["Overtok"]
 edition = "2021"
@@ -48,7 +48,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 # to a small JPEG with Windows' own imaging. LIVE Studio (live_studio/): its processes, opening it
 # again, and the monitor its Links have to fit.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Foundation", "Graphics_Imaging", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Foundation", "Graphics_Imaging", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: Spotify's MPRIS player over D-Bus (now_playing.rs).
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -26,6 +26,8 @@ pub struct Facts {
     pub quit_code: Option<i32>,
     pub quit_said: Option<String>,
     pub quit_wait_ms: Option<u64>,
+    /// Windows asked the streamer whether the app may close it, and their answer.
+    pub allowed: Option<bool>,
     /// The streamer was asked to close it: the app couldn't.
     pub asked_streamer: Option<bool>,
     /// The processes still there when the app gave up waiting.

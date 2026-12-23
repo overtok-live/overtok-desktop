@@ -212,6 +212,11 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // This program started again as administrator, to close LIVE Studio and open it: nothing else.
+    #[cfg(windows)]
+    if live_studio::is_the_copy() {
+        return;
+    }
     tauri::Builder::default()
         // First: a second launch (or a deep link on Windows and Linux) goes to the running app.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
