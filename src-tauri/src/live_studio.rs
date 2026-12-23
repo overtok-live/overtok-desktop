@@ -4,10 +4,13 @@
 //! never during a LIVE (nor when that can't be told), the app quits LIVE Studio, keeps a copy of the
 //! file, adds Overtok's scene link as a locked Link source on top of a scene (`scene.rs`), and
 //! opens LIVE Studio again. Undo takes that source out the same way, keeping every change made in
-//! LIVE Studio since. A setup also sets OBS straight where it's a camera there (`cameras.rs`), and on
+//! LIVE Studio since. On Windows, where LIVE Studio runs as administrator, closing it and opening it
+//! again takes the streamer's yes (`allowed.rs`). A setup also sets OBS straight where it's a camera there (`cameras.rs`), and on
 //! Windows, where LIVE Studio cuts a Link taller than the monitor, asks for a shape that fits
 //! (`fit.rs`). Windows and macOS; LIVE Studio has no Linux build.
 
+#[cfg(windows)]
+mod allowed;
 mod cameras;
 mod fit;
 pub mod report;
@@ -29,12 +32,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(windows)]
+pub use allowed::is_the_copy;
+#[cfg(windows)]
 pub use fit::start as fit_links;
 
 /// How long LIVE Studio gets to quit (it saves first) before the streamer is asked to close it.
 const QUIT_WAIT: Duration = Duration::from_secs(20);
 /// How long the streamer gets to close it before the app gives up.
 const CLOSE_WAIT: Duration = Duration::from_secs(180);
+/// How long the streamer gets to read what Windows is about to ask: its question covers the app.
+#[cfg(windows)]
+const READ_FIRST: Duration = Duration::from_millis(1500);
 /// Copies kept of LIVE Studio's file, newest last.
 const BACKUPS_KEPT: usize = 5;
 
@@ -161,15 +169,22 @@ trait Studio {
     /// Where the running LIVE Studio was started from (Windows: a folder per version).
     fn exe_path(&self) -> Option<String>;
     /// Asks it to quit as its own menu would (it saves its file first) and waits for it. Where the
-    /// system won't let the app (LIVE Studio runs as administrator on Windows), or LIVE Studio asks
-    /// the streamer something first, `close` says it's theirs to close, and it waits for that.
-    fn quit(&self, close: &dyn Fn()) -> Result<(), String>;
+    /// system won't let the app (LIVE Studio runs as administrator on Windows), the streamer is asked
+    /// to allow it (step `allow`); after a no, or when LIVE Studio asks something first, it's theirs
+    /// to close (step `close`), and it waits for that.
+    fn quit(&self, step: &dyn Fn(&str)) -> Result<(), String>;
     /// Opens it; false when it couldn't.
     fn launch(&self, exe: Option<String>) -> bool;
 }
 
 /// The real LIVE Studio on this computer.
-struct Installed;
+#[derive(Default)]
+struct Installed {
+    /// The app's copy running as administrator, once the streamer allowed it: it closed LIVE Studio
+    /// and opens it again.
+    #[cfg(windows)]
+    helper: RefCell<Option<allowed::Helper>>,
+}
 
 impl Studio for Installed {
     fn running(&self) -> bool {
@@ -193,7 +208,7 @@ impl Studio for Installed {
         }
     }
 
-    fn quit(&self, close: &dyn Fn()) -> Result<(), String> {
+    fn quit(&self, step: &dyn Fn(&str)) -> Result<(), String> {
         let processes_now = processes();
         note(|facts| facts.processes = Some(processes_now));
         CANCELLED.store(false, Ordering::SeqCst);
@@ -206,11 +221,27 @@ impl Studio for Installed {
                 .args(["-e", "tell application \"TikTok LIVE Studio\" to quit"]),
         )
         .output();
-        #[cfg(not(target_os = "macos"))]
-        let answer =
-            quiet(Command::new("taskkill").args(["/IM", "TikTok LIVE Studio.exe"])).output();
+        #[cfg(windows)]
+        let answer = allowed::close();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let answer = Err(std::io::ErrorKind::Unsupported.into());
         report::quit_answer(&answer);
         let asked = answer.is_ok_and(|out| out.status.success());
+        #[cfg(windows)]
+        let asked = asked || {
+            step("allow");
+            std::thread::sleep(READ_FIRST);
+            let helper = allowed::ask();
+            let yes = helper.is_some();
+            note(|facts| facts.allowed = Some(yes));
+            if yes {
+                // Their answer, even to a setup they had left by then: LIVE Studio is closing.
+                CANCELLED.store(false, Ordering::SeqCst);
+                step("closing");
+            }
+            self.helper.replace(helper);
+            yes
+        };
         let asked_at = Instant::now();
         let gone = |wait: Duration| {
             let from = Instant::now();
@@ -226,7 +257,7 @@ impl Studio for Installed {
         };
         let closed = (asked && gone(QUIT_WAIT)) || {
             note(|facts| facts.asked_streamer = Some(true));
-            close();
+            step("close");
             gone(CLOSE_WAIT)
         };
         note(|facts| {
@@ -250,7 +281,9 @@ impl Studio for Installed {
         }
         #[cfg(windows)]
         {
-            exe.is_some_and(|exe| win::open(&exe))
+            // Opened by the copy, LIVE Studio needs no question of its own.
+            self.helper.take().is_some_and(|helper| helper.open_again())
+                || exe.is_some_and(|exe| win::open(&exe))
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -330,7 +363,7 @@ fn with_studio_closed(
     let exe = studio.exe_path();
     let was_running = studio.running();
     step("closing");
-    studio.quit(&|| step("close"))?;
+    studio.quit(step)?;
     let result = (|| {
         step(if copies.is_some() {
             "adding"
@@ -487,8 +520,9 @@ fn new_id() -> String {
     )
 }
 
-/// Where the setup is, for the dashboard's progress: `closing`, `close` (the streamer has to close
-/// LIVE Studio), `adding` or `removing`, `opening`.
+/// Where the setup is, for the dashboard's progress: `closing`, `allow` (Windows is asking the
+/// streamer whether the app may close LIVE Studio), `close` (they have to), `adding` or `removing`,
+/// `opening`.
 fn step(app: &AppHandle, name: &str) {
     let _ = app.emit("live-studio-step", name);
 }
@@ -552,12 +586,44 @@ pub async fn live_studio_set_up(
                 let copies = backups_dir(&app)?;
                 refuse_if_live(&app)?;
                 set_up(
-                    &Installed,
+                    &Installed::default(),
                     &file,
                     &copies,
                     &cameras_file(&app)?,
                     &|name| step(&app, name),
                     (&url, canvas),
+                )
+            })
+        })
+    })
+    .await
+    .map_err(|_| "write".to_string())?
+}
+
+/// Gives the Overtok Links already in LIVE Studio the shape and turn this monitor wants, by closing
+/// it and opening it again: what `fit.rs` does whenever it's closed, without waiting for that. For a
+/// size typed over the app's, or a Link LIVE Studio cut. Answers and errors as a setup's.
+#[tauri::command]
+pub async fn live_studio_fit(app: AppHandle) -> Result<bool, String> {
+    report::forget();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = data_file().filter(|p| p.exists()).ok_or("not_installed")?;
+        one_at_a_time(|| {
+            report::kept(|| {
+                let copies = backups_dir(&app)?.join("fits");
+                refuse_if_live(&app)?;
+                with_studio_closed(
+                    &Installed::default(),
+                    &file,
+                    Some(&copies),
+                    &|name| step(&app, name),
+                    &|doc| {
+                        if !scene::known_shape(doc) {
+                            return Err("shape".into());
+                        }
+                        fit::refit(doc, fit::room());
+                        Ok(())
+                    },
                 )
             })
         })
@@ -580,7 +646,13 @@ pub async fn live_studio_undo(app: AppHandle, link: Option<Link>) -> Result<bool
             report::kept(|| {
                 refuse_if_live(&app)?;
                 let cameras = cameras_file(&app)?;
-                undo(&Installed, &file, &cameras, &|name| step(&app, name), link)
+                undo(
+                    &Installed::default(),
+                    &file,
+                    &cameras,
+                    &|name| step(&app, name),
+                    link,
+                )
             })
         })
     })
@@ -640,10 +712,10 @@ mod tests {
         fn exe_path(&self) -> Option<String> {
             self.running.get().then(|| "studio.exe".into())
         }
-        fn quit(&self, close: &dyn Fn()) -> Result<(), String> {
+        fn quit(&self, step: &dyn Fn(&str)) -> Result<(), String> {
             self.log.borrow_mut().push("quit".into());
             if self.by_hand {
-                close();
+                step("close");
             }
             if !self.quits {
                 return Err("still_open".into());

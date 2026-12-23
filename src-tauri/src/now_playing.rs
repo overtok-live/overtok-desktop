@@ -1,5 +1,6 @@
 //! What Spotify is playing on this PC, for the Now playing overlay (ADR 0058). Between
-//! `now_playing_start` and `now_playing_stop` a thread reads Spotify once a second (Windows' media
+//! `now_playing_start` and `now_playing_stop` a thread reads Spotify once a second while it plays,
+//! less often otherwise (Windows' media
 //! controls, AppleScript on macOS, MPRIS on Linux) and hands the window that asked a `now-playing`
 //! event when the song, the play state or the position (a seek) changed, and every 15 s anyway so
 //! the API knows the app is still there. The dashboard forwards it; nothing here is stored or
@@ -18,8 +19,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewWindow};
 
 pub const EVENT: &str = "now-playing";
-/// How often Spotify is read.
+/// How often Spotify is read while it plays.
 const POLL: Duration = Duration::from_secs(1);
+/// How often it's read while paused or closed: each read costs work (on a Mac, a program started),
+/// and only pressing play changes anything.
+const IDLE_POLL: Duration = Duration::from_secs(3);
 /// How often the latest reading goes out even when nothing changed (the API empties the overlay
 /// after 60 s without one).
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -239,6 +243,14 @@ pub fn changed(prev: Option<&Reading>, next: &Reading) -> bool {
     }
 }
 
+/// How long until the next read.
+fn next_read(reading: &Reading) -> Duration {
+    match reading {
+        Reading::Playing(_) => POLL,
+        Reading::Paused(_) | Reading::None { .. } => IDLE_POLL,
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -291,8 +303,9 @@ fn run(app: AppHandle, label: String, control: mpsc::Receiver<Control>) {
             sent_at = Some(Instant::now());
             resend = false;
         }
+        let wait = next_read(&next);
         last = Some(next);
-        match control.recv_timeout(POLL) {
+        match control.recv_timeout(wait) {
             Ok(Control::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Ok(Control::Resend) => resend = true,
             Err(mpsc::RecvTimeoutError::Timeout) => {}

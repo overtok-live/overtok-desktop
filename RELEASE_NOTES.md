@@ -1,3 +1,1 @@
-On Windows, TikTok LIVE Studio cut your overlays to the height of your monitor each time it started. Overtok now sets its link up in a shape your monitor can hold, so your overlays fill the whole stream, every time. Already set up? With Overtok open, close LIVE Studio and open it again.
-
-When LIVE Studio can't be closed for you, the setup now asks you to close it, then goes on by itself and opens it again.
+On Windows, setting up TikTok LIVE Studio now takes one click: say Yes when Windows asks, and Overtok closes LIVE Studio, adds your overlays and opens it again. When your overlays are the wrong size there, **Fix it** puts them right the same way.

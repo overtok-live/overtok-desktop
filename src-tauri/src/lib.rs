@@ -11,6 +11,7 @@ mod live_studio;
 mod mixer;
 mod now_playing;
 mod obs;
+mod rest;
 mod signin;
 mod sound;
 mod tray;
@@ -186,6 +187,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 window.state::<light_sync::LightSync>().stop();
                 game_frames::stop();
+                rest::page_loads(window.app_handle());
             }
         })
         .on_navigation(move |url| {
@@ -212,6 +214,11 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // This program started again as administrator, to close LIVE Studio and open it: nothing else.
+    #[cfg(windows)]
+    if live_studio::is_the_copy() {
+        return;
+    }
     tauri::Builder::default()
         // First: a second launch (or a deep link on Windows and Linux) goes to the running app.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -228,6 +235,7 @@ pub fn run() {
         .manage(PendingSignIn::default())
         .manage(light_sync::LightSync::default())
         .manage(Updates::default())
+        .manage(rest::Rest::default())
         .manage(obs::ObsSockets::default())
         .manage(now_playing::NowPlaying::default())
         .manage(app_audio::AppAudio::start())
@@ -243,6 +251,7 @@ pub fn run() {
             if std::env::args().any(|arg| arg == "--hidden") {
                 if let Some(window) = handle.get_webview_window("main") {
                     let _ = window.hide();
+                    rest::in_tray(&handle, true);
                 }
             }
             tray::create(&handle)?;
@@ -275,6 +284,7 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                rest::in_tray(window.app_handle(), true);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -282,6 +292,7 @@ pub fn run() {
             begin_sign_in,
             open_external,
             set_live,
+            rest::set_drawing,
             update_state,
             install_update,
             get_autostart,
@@ -303,6 +314,7 @@ pub fn run() {
             live_studio::live_studio_status,
             live_studio::live_studio_set_up,
             live_studio::live_studio_undo,
+            live_studio::live_studio_fit,
             live_studio::live_studio_cancel,
             live_studio::report::live_studio_report,
             game_frames::game_frames_start,
