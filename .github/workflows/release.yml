@@ -49,7 +49,8 @@ jobs:
         include:
           - os: windows-latest
             args: ""
-          - os: macos-latest
+          # The Apple silicon machines (macos-latest) went over an hour without a free one (2026-12-23).
+          - os: macos-15-intel
             args: "--target universal-apple-darwin"
           - os: ubuntu-22.04
             args: ""
