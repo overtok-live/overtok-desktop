@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 const FLAG: &str = "--restart-live-studio";
 /// How long the copy waits for the app to write LIVE Studio's file; it goes with the app too.
 const LONGEST: Duration = Duration::from_secs(300);
+/// How often LIVE Studio is asked to close, and how long it gets each time (it takes about two
+/// seconds): as long together as the app waits before it asks the streamer.
+const ASKS: usize = 5;
+const ASK_AGAIN: Duration = Duration::from_secs(4);
 /// How long LIVE Studio gets to start before the app opens it the usual way.
 const START_WAIT: Duration = Duration::from_secs(15);
 
@@ -83,7 +87,16 @@ fn restart(key: &str, app: u32) {
     let Some(studio) = win::processes().into_iter().find_map(win::path_of) else {
         return;
     };
-    let _ = close();
+    // Asked again while it's there: starting up, it doesn't hear the first one.
+    for _ in 0..ASKS {
+        let _ = close();
+        if win::first_of(&[&done], app, ASK_AGAIN).is_some() {
+            return;
+        }
+        if win::processes().is_empty() {
+            break;
+        }
+    }
     if win::first_of(&[&open, &done], app, LONGEST) == Some(0) {
         win::open(&studio);
     }
