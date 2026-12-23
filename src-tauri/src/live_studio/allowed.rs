@@ -3,7 +3,8 @@
 //! Windows when it opens again. So the app starts itself once more as administrator, which is what
 //! Windows asks the streamer about, and that copy does those two things and nothing else: no window,
 //! no file. (Before closing it, it presses Fill screen where that isn't picked yet: `fill.rs`.) LIVE
-//! Studio opened by it needs no question of its own. A No leaves it all to the streamer.
+//! Studio opened by it needs no question of its own, and one that was closed is opened the same way
+//! once it's set up. A No leaves it all to the streamer.
 
 use super::fill;
 use super::win::{self, Signal};
@@ -128,19 +129,19 @@ fn restart(key: &str, app: u32, fill: bool) {
     let (Some(open), Some(done)) = (Signal::existing(&open), Signal::existing(&done)) else {
         return;
     };
-    // Where it runs from is only told while it runs.
-    let Some(studio) = win::processes().into_iter().find_map(win::path_of) else {
+    let running = win::processes().into_iter().find_map(win::path_of);
+    let filled = !fill || (running.is_some() && fill::press());
+    let Some(studio) = running.or_else(win::installed) else {
         return;
     };
-    let filled = !fill || fill::press();
     // Asked again while it's there: starting up, it doesn't hear the first one.
     for _ in 0..ASKS {
+        if win::processes().is_empty() {
+            break;
+        }
         let _ = close();
         if win::first_of(&[&done], app, ASK_AGAIN).is_some() {
             return;
-        }
-        if win::processes().is_empty() {
-            break;
         }
     }
     if win::first_of(&[&open, &done], app, LONGEST) == Some(0) && win::open(&studio) && !filled {

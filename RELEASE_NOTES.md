@@ -1,1 +1,3 @@
-Overtok now sets TikTok LIVE Studio to **Fill screen** when it sets LIVE Studio up, so your LIVE fills the phone and your overlays sit at its edges. On a Mac, your Mac asks once to allow it: click **Open System Settings**, then turn on **Overtok**.
+On Windows, Overtok now sets up TikTok LIVE Studio **even when it's closed**: click **Yes** once, and it opens LIVE Studio and picks **Fill screen** for you.
+
+Updates always take you straight to the newest version, even if you missed a few.

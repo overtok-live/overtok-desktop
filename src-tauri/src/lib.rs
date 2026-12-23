@@ -97,8 +97,8 @@ fn update_state(updates: State<Updates>) -> UpdateState {
 }
 
 #[tauri::command]
-fn install_update(app: AppHandle) -> Result<(), String> {
-    updater::install(&app)
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    updater::install_newest(&app).await
 }
 
 #[tauri::command]
@@ -228,7 +228,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     // This program started again as administrator, to close LIVE Studio and open it: nothing else.
     #[cfg(windows)]
-    if live_studio::is_the_copy() {
+    if live_studio::is_the_copy() || live_studio::probe() {
         return;
     }
     tauri::Builder::default()

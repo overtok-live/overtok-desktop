@@ -70,9 +70,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
             "update" => {
-                if crate::updater::install(app).is_err() {
-                    show_window(app);
-                }
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::updater::install_newest(&app).await.is_err() {
+                        let shown = app.clone();
+                        let _ = app.run_on_main_thread(move || show_window(&shown));
+                    }
+                });
             }
             "quit" => app.exit(0),
             _ => {}
