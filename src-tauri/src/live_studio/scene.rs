@@ -7,6 +7,7 @@
 //! with `order` (bottom layer first) and `data[sourceId]`. LIVE Studio gives a new source its SDK
 //! id (`sourceId`) and its `layerMap` row itself when it loads the scene.
 
+use super::fit::{turn_link, Area, Shape, Size};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -19,6 +20,12 @@ pub enum Canvas {
 }
 
 impl Canvas {
+    fn of(orientation: &str) -> Option<Canvas> {
+        [Canvas::Portrait, Canvas::Landscape]
+            .into_iter()
+            .find(|canvas| canvas.orientation() == orientation)
+    }
+
     fn orientation(self) -> &'static str {
         match self {
             Canvas::Portrait => "vertical",
@@ -27,7 +34,7 @@ impl Canvas {
     }
 
     /// The page's size: the scene link draws at 1080 × 1920 (or its side).
-    fn size(self) -> (f64, f64) {
+    fn size(self) -> Size {
         match self {
             Canvas::Portrait => (1080.0, 1920.0),
             Canvas::Landscape => (1920.0, 1080.0),
@@ -35,7 +42,7 @@ impl Canvas {
     }
 
     /// LIVE Studio's own canvas units when the scene has no source to read them from.
-    fn preview(self) -> (f64, f64) {
+    fn preview(self) -> Size {
         match self {
             Canvas::Portrait => (765.0, 1360.0),
             Canvas::Landscape => (1360.0, 765.0),
@@ -155,18 +162,27 @@ fn is_game_link(url: &str) -> bool {
     overtok_page(url) == Some("game-link")
 }
 
-/// The size an Overtok Link asks for: its Custom resolution, when it's on. `id` is the source's.
-pub fn link_size(doc: &Value, id: &str) -> Option<(f64, f64)> {
-    let payload = state(doc)?
-        .get("sceneSource")?
-        .as_object()?
-        .values()
-        .find_map(|scene| scene.get("data")?.get(id))?
-        .get("payload")?;
-    overtok_page(payload.get("url")?.as_str()?)?;
-    let custom = payload.get("enableCustomResolution")?.as_bool()?;
-    let side = |name: &str| payload.get(name)?.as_f64().filter(|side| *side >= 1.0);
-    custom.then_some((side("cx")?, side("cy")?))
+/// Every source of every scene, with the size a whole Overtok page has in that scene's shape.
+pub fn pages(doc: &mut Value) -> Vec<(Size, &mut Value)> {
+    let shapes: Vec<(String, Canvas)> = state(doc)
+        .and_then(|state| state.get("scenes")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|scene| {
+            let canvas = Canvas::of(scene.get("orientation")?.as_str()?)?;
+            Some((scene.get("id")?.as_str()?.to_string(), canvas))
+        })
+        .collect();
+    state_mut(doc)
+        .and_then(|state| state.get_mut("sceneSource")?.as_object_mut())
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, scene)| {
+            let (_, canvas) = shapes.iter().find(|(of, _)| of == id)?;
+            Some((canvas.size(), scene.get_mut("data")?.as_object_mut()?))
+        })
+        .flat_map(|(page, data)| data.values_mut().map(move |source| (page, source)))
+        .collect()
 }
 
 /// The scene to add to: the one on show when it has the Overtok scene's shape, else the last one
@@ -204,7 +220,7 @@ fn pick_scene(state: &Map<String, Value>, canvas: Canvas) -> Option<String> {
 }
 
 /// LIVE Studio's canvas for a scene, in its own units: what an existing source was laid out on.
-fn preview_of(scene: &Value, canvas: Canvas) -> (f64, f64) {
+fn preview_of(scene: &Value, canvas: Canvas) -> Size {
     scene
         .get("data")
         .and_then(Value::as_object)
@@ -299,13 +315,20 @@ pub fn remove_setup_source(doc: &mut Value, link: Link) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds an Overtok link as a locked Link source filling the canvas of the scene of that shape: the
+/// Adds an Overtok link as a locked Link source filling the canvas of the scene of that shape, in the
+/// shape the monitor has `room` for (`fit.rs`): the
 /// scene link on top, the game link right under the Overtok scene link (on top without one). An
 /// earlier link of the same kind there goes first, so a second setup never stacks two; the other
 /// kind, one overlay's own link and the camera's link stay. `id` is the new source's id (a UUID).
 /// Errors: `link` (not a link a setup adds), `shape` (a file this edit doesn't know), `no_scene`
 /// (no LIVE Studio scene of that shape).
-pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Result<(), String> {
+pub fn add_source(
+    doc: &mut Value,
+    url: &str,
+    canvas: Canvas,
+    id: &str,
+    room: Option<Size>,
+) -> Result<(), String> {
     let link = Link::of(url).ok_or("link")?;
     if !known_shape(doc) {
         return Err("shape".into());
@@ -317,9 +340,14 @@ pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Resul
         .get_mut("sceneSource")
         .and_then(|all| all.get_mut(&scene_id))
         .ok_or("no_scene")?;
-    let (preview_cx, preview_cy) = preview_of(scene, canvas);
-    let (cx, cy) = canvas.size();
-    let scale = (preview_cx / cx).min(preview_cy / cy);
+    let preview = preview_of(scene, canvas);
+    let shape = Shape::of(canvas.size(), room);
+    let whole = Area {
+        x: 0.0,
+        y: 0.0,
+        w: preview.0,
+        h: preview.1,
+    };
     let source = json!({
         "id": id,
         "name": link.name(),
@@ -331,28 +359,16 @@ pub fn add_source(doc: &mut Value, url: &str, canvas: Canvas, id: &str) -> Resul
         "clip": { "x": 0, "y": 0, "z": 0, "w": 0 },
         "alwaysTop": false,
         "advancedFilters": [],
-        "transform": {
-            "translateX": (preview_cx - cx * scale) / 2.0,
-            "translateY": (preview_cy - cy * scale) / 2.0,
-            "rotateAngle": 0,
-            "scaleX": scale,
-            "scaleY": scale,
-            "flipH": false,
-            "flipV": false,
-            "size": { "cx": cx, "cy": cy },
-            "preview_cx": preview_cx,
-            "preview_cy": preview_cy,
-            "fixed_edge": 1
-        },
+        "transform": shape.place(whole, preview),
         "schemaVersion": 0,
         "effectiveClip": { "x": 0, "y": 0, "z": 0, "w": 0 },
         "deactiveWhenNotShow": false,
         "stateData": { "isPlaceholder": false, "state": true, "bizState": true, "bizStateErrType": "none" },
         "payload": {
-            "url": url,
+            "url": turn_link(url, shape.turned),
             "enableCustomResolution": true,
-            "cx": cx,
-            "cy": cy,
+            "cx": shape.cx,
+            "cy": shape.cy,
             "enableAudio": true
         }
     });
@@ -429,33 +445,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_size_an_overtok_link_asks_for() {
-        let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
-        assert_eq!(link_size(&doc, "new-1"), Some((1080.0, 1920.0)));
-        assert_eq!(link_size(&doc, "cam"), None);
-        let payload = |doc: &mut Value, name: &str, value: Value| {
-            for scene in doc["SourceService"]["state"]["sceneSource"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-            {
-                if let Some(source) = scene["data"].get_mut("new-1") {
-                    source["payload"][name] = value.clone();
-                }
-            }
-        };
-        payload(&mut doc, "enableCustomResolution", json!(false));
-        assert_eq!(link_size(&doc, "new-1"), None);
-        payload(&mut doc, "enableCustomResolution", json!(true));
-        payload(&mut doc, "url", json!("https://other.example/o/token-1"));
-        assert_eq!(link_size(&doc, "new-1"), None);
-    }
-
-    #[test]
     fn adds_a_locked_link_on_top_of_the_current_scene() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         let v1 = scene(&doc, "v1");
         assert_eq!(v1["order"], json!(["cam-v", "new-1"]));
         let source = &v1["data"]["new-1"];
@@ -475,7 +467,7 @@ mod tests {
     #[test]
     fn scales_to_the_scene_canvas() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         let transform = &scene(&doc, "v1")["data"]["new-1"]["transform"];
         let scale = transform["scaleX"].as_f64().unwrap();
         assert!((scale - 1360.0 / 1920.0).abs() < 1e-9);
@@ -485,9 +477,31 @@ mod tests {
     }
 
     #[test]
+    fn lays_the_page_down_where_the_monitor_would_cut_it() {
+        let mut doc = file();
+        let monitor = Some((1920.0, 1032.0));
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", monitor).unwrap();
+        let source = &scene(&doc, "v1")["data"]["new-1"];
+        assert_eq!(source["payload"]["url"], format!("{LINK}?turn=left"));
+        assert_eq!(source["payload"]["cx"], 1834.0);
+        assert_eq!(source["payload"]["cy"], 1032.0);
+        // The numbers LIVE Studio drew upright over its whole canvas (Mac, 2026-12-22).
+        let transform = &source["transform"];
+        let near = |name: &str, want: f64| (transform[name].as_f64().unwrap() - want).abs() < 0.001;
+        assert!(near("translateX", -297.2529) && near("translateY", 297.5));
+        assert!(near("scaleX", 0.741_279) && near("rotateAngle", 90.0));
+        // Set up again, or undone: it's still the setup's.
+        assert!(has_setup_source(&doc, Link::Scene));
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-2", None).unwrap();
+        assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "new-2"]));
+        let payload = &scene(&doc, "v1")["data"]["new-2"]["payload"];
+        assert_eq!(payload["url"], LINK);
+    }
+
+    #[test]
     fn picks_the_scene_of_the_overtok_shape() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Landscape, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Landscape, "new-1", None).unwrap();
         assert_eq!(scene(&doc, "h1")["order"], json!(["cam-h", "new-1"]));
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v"]));
         let transform = &scene(&doc, "h1")["data"]["new-1"]["transform"];
@@ -502,7 +516,7 @@ mod tests {
         state["lastScenes"] = json!([]);
         let before = doc.clone();
         assert_eq!(
-            add_source(&mut doc, LINK, Canvas::Landscape, "new-1"),
+            add_source(&mut doc, LINK, Canvas::Landscape, "new-1", None),
             Err("no_scene".into())
         );
         assert_eq!(doc, before);
@@ -516,10 +530,11 @@ mod tests {
             "https://app.overtok.live/o/old",
             Canvas::Portrait,
             "old-1",
+            None,
         )
         .unwrap();
         doc["SourceService"]["state"]["layerMap"]["vertical"]["s3"] = json!(["old-1"]);
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         let v1 = scene(&doc, "v1");
         assert_eq!(v1["order"], json!(["cam-v", "new-1"]));
         assert!(v1["data"].get("old-1").is_none());
@@ -534,7 +549,7 @@ mod tests {
         let v1 = &mut doc["SourceService"]["state"]["sceneSource"]["v1"];
         v1["data"]["tf"] = json!({ "type": "browser", "payload": { "url": "https://tikfinity.zerody.one/widget/x" } });
         v1["order"] = json!(["cam-v", "tf"]);
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "tf", "new-1"]));
     }
 
@@ -544,7 +559,7 @@ mod tests {
         let v1 = &mut doc["SourceService"]["state"]["sceneSource"]["v1"];
         v1["data"]["chat"] = json!({ "type": "browser", "name": "Chat", "payload": { "url": "https://app.overtok.live/o/token-1/chat" } });
         v1["order"] = json!(["cam-v", "chat"]);
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         assert_eq!(
             scene(&doc, "v1")["order"],
             json!(["cam-v", "chat", "new-1"])
@@ -554,7 +569,7 @@ mod tests {
     #[test]
     fn undo_takes_out_only_the_setups_source_and_keeps_later_changes() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         assert!(has_setup_source(&doc, Link::Scene));
         doc["SourceService"]["state"]["layerMap"]["vertical"]["s9"] = json!(["new-1"]);
         // Changes made in LIVE Studio after the setup.
@@ -585,8 +600,8 @@ mod tests {
     #[test]
     fn adds_the_game_link_under_the_overlays() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1", None).unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1", None).unwrap();
         let v1 = scene(&doc, "v1");
         assert_eq!(v1["order"], json!(["cam-v", "game-1", "scene-1"]));
         assert_eq!(v1["data"]["game-1"]["name"], "Overtok game");
@@ -598,22 +613,22 @@ mod tests {
     #[test]
     fn adds_the_game_link_on_top_without_the_overlays() {
         let mut doc = file();
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1", None).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "game-1"]));
     }
 
     #[test]
     fn each_setup_replaces_only_its_own_link() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-2").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1", None).unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1", None).unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-2", None).unwrap();
         assert_eq!(
             scene(&doc, "v1")["order"],
             json!(["cam-v", "game-2", "scene-1"])
         );
         // The overlays again: the game link stays, under them.
-        add_source(&mut doc, LINK, Canvas::Portrait, "scene-2").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-2", None).unwrap();
         assert_eq!(
             scene(&doc, "v1")["order"],
             json!(["cam-v", "game-2", "scene-2"])
@@ -626,7 +641,7 @@ mod tests {
         let v1 = &mut doc["SourceService"]["state"]["sceneSource"]["v1"];
         v1["data"]["mine"] = json!({ "type": "browser", "name": "Game", "payload": { "url": "https://app.overtok.live/o/game-link#old" } });
         v1["order"] = json!(["cam-v", "mine"]);
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1", None).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "game-1"]));
         assert!(scene(&doc, "v1")["data"].get("mine").is_none());
     }
@@ -634,8 +649,8 @@ mod tests {
     #[test]
     fn undo_takes_out_one_kind_only() {
         let mut doc = file();
-        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1").unwrap();
-        add_source(&mut doc, GAME, Canvas::Portrait, "game-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "scene-1", None).unwrap();
+        add_source(&mut doc, GAME, Canvas::Portrait, "game-1", None).unwrap();
         remove_setup_source(&mut doc, Link::Game).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "scene-1"]));
         assert!(has_setup_source(&doc, Link::Scene));
@@ -654,7 +669,8 @@ mod tests {
                 &mut doc,
                 "https://app.overtok.live/o/camera-link#x",
                 Canvas::Portrait,
-                "new-1"
+                "new-1",
+                None,
             ),
             Err("link".into())
         );
@@ -683,7 +699,7 @@ mod tests {
     fn falls_back_to_the_last_scene_of_the_shape() {
         let mut doc = file();
         doc["SourceService"]["state"]["currentScene"] = json!("h1");
-        add_source(&mut doc, LINK, Canvas::Portrait, "new-1").unwrap();
+        add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None).unwrap();
         assert_eq!(scene(&doc, "v1")["order"], json!(["cam-v", "new-1"]));
     }
 
@@ -692,7 +708,7 @@ mod tests {
         let mut doc = json!({ "SourceService": { "state": { "scenes": {} } } });
         assert!(!known_shape(&doc));
         assert_eq!(
-            add_source(&mut doc, LINK, Canvas::Portrait, "new-1"),
+            add_source(&mut doc, LINK, Canvas::Portrait, "new-1", None),
             Err("shape".into())
         );
         assert!(known_shape(&file()));

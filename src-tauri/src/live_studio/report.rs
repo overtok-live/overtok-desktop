@@ -17,8 +17,7 @@ pub struct Facts {
     pub studio_version: Option<String>,
     /// LIVE Studio's processes before it was asked to close.
     pub processes: Option<usize>,
-    /// Whether Windows told where LIVE Studio runs from: it doesn't when LIVE Studio runs as
-    /// administrator and Overtok doesn't, and then it can't be asked to close either.
+    /// Whether Windows told where LIVE Studio runs from, to open it again.
     pub exe_found: Option<bool>,
     /// LIVE on Overtok's word, and on LIVE Studio's own.
     pub overtok_live: Option<bool>,
@@ -27,9 +26,13 @@ pub struct Facts {
     pub quit_code: Option<i32>,
     pub quit_said: Option<String>,
     pub quit_wait_ms: Option<u64>,
+    /// The streamer was asked to close it: the app couldn't.
+    pub asked_streamer: Option<bool>,
     /// The processes still there when the app gave up waiting.
     pub processes_left: Option<usize>,
     pub reopened: Option<bool>,
+    /// The room the monitor gives LIVE Studio's Links (`fit.rs`).
+    pub room: Option<(f64, f64)>,
     /// OBS as LIVE Studio's camera: how many such sources, and how each one flipped or turned was
     /// before it was set straight (`cameras.rs`); on an undo, how many went back.
     pub obs_cameras: Option<usize>,

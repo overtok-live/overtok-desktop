@@ -4,21 +4,24 @@
 //! never during a LIVE (nor when that can't be told), the app quits LIVE Studio, keeps a copy of the
 //! file, adds Overtok's scene link as a locked Link source on top of a scene (`scene.rs`), and
 //! opens LIVE Studio again. Undo takes that source out the same way, keeping every change made in
-//! LIVE Studio since. A setup also sets OBS straight where it's a camera there (`cameras.rs`), and
-//! while the app runs, Links Windows shrank get their size back (`fit.rs`). Windows and macOS; LIVE
-//! Studio has no Linux build.
+//! LIVE Studio since. A setup also sets OBS straight where it's a camera there (`cameras.rs`), and on
+//! Windows, where LIVE Studio cuts a Link taller than the monitor, asks for a shape that fits
+//! (`fit.rs`). Windows and macOS; LIVE Studio has no Linux build.
 
 mod cameras;
 mod fit;
 pub mod report;
 mod scene;
 mod socket;
+#[cfg(windows)]
+mod win;
 
 use report::note;
 use scene::{Canvas, Link};
 use serde::Serialize;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,8 +31,10 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(windows)]
 pub use fit::start as fit_links;
 
-/// How long LIVE Studio gets to quit (it saves first) before the app gives up.
+/// How long LIVE Studio gets to quit (it saves first) before the streamer is asked to close it.
 const QUIT_WAIT: Duration = Duration::from_secs(20);
+/// How long the streamer gets to close it before the app gives up.
+const CLOSE_WAIT: Duration = Duration::from_secs(180);
 /// Copies kept of LIVE Studio's file, newest last.
 const BACKUPS_KEPT: usize = 5;
 
@@ -107,9 +112,6 @@ fn quiet(command: &mut Command) -> &mut Command {
     command
 }
 
-#[cfg(windows)]
-const EXE: &str = "TikTok LIVE Studio.exe";
-
 fn running() -> bool {
     processes() > 0
 }
@@ -126,12 +128,7 @@ fn processes() -> usize {
     }
     #[cfg(windows)]
     {
-        let filter = format!("IMAGENAME eq {EXE}");
-        quiet(Command::new("tasklist").args(["/FI", filter.as_str(), "/NH"]))
-            .output()
-            .map_or(0, |out| {
-                String::from_utf8_lossy(&out.stdout).matches(EXE).count()
-            })
+        win::processes().len()
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     0
@@ -163,8 +160,10 @@ trait Studio {
     fn running(&self) -> bool;
     /// Where the running LIVE Studio was started from (Windows: a folder per version).
     fn exe_path(&self) -> Option<String>;
-    /// Asks it to quit as its own menu would (it saves its file first) and waits for it.
-    fn quit(&self) -> Result<(), String>;
+    /// Asks it to quit as its own menu would (it saves its file first) and waits for it. Where the
+    /// system won't let the app (LIVE Studio runs as administrator on Windows), or LIVE Studio asks
+    /// the streamer something first, `close` says it's theirs to close, and it waits for that.
+    fn quit(&self, close: &dyn Fn()) -> Result<(), String>;
     /// Opens it; false when it couldn't.
     fn launch(&self, exe: Option<String>) -> bool;
 }
@@ -180,16 +179,7 @@ impl Studio for Installed {
     fn exe_path(&self) -> Option<String> {
         #[cfg(windows)]
         {
-            let out = quiet(Command::new("powershell").args([
-                "-NoProfile",
-                "-Command",
-                // UTF-8, so a folder named José comes back as it is.
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Name 'TikTok LIVE Studio' -ErrorAction SilentlyContinue | Select-Object -First 1).Path",
-            ]))
-            .output()
-            .ok()?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let path = (!path.is_empty()).then_some(path);
+            let path = win::processes().into_iter().find_map(win::path_of);
             note(|facts| {
                 facts.exe_found = Some(path.is_some());
                 facts.studio_version = path.as_deref().and_then(report::version_in);
@@ -203,44 +193,51 @@ impl Studio for Installed {
         }
     }
 
-    fn quit(&self) -> Result<(), String> {
+    fn quit(&self, close: &dyn Fn()) -> Result<(), String> {
         let processes_now = processes();
         note(|facts| facts.processes = Some(processes_now));
+        CANCELLED.store(false, Ordering::SeqCst);
         if processes_now == 0 {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
-        {
-            let answer = quiet(
-                Command::new("/usr/bin/osascript")
-                    .args(["-e", "tell application \"TikTok LIVE Studio\" to quit"]),
-            )
-            .output();
-            report::quit_answer(&answer);
-            let asked = answer.is_ok_and(|out| out.status.success());
-            // Refused (macOS's Automation prompt said no): the streamer quits it themselves.
-            if !asked {
-                return Err("still_open".into());
-            }
-        }
-        #[cfg(windows)]
-        report::quit_answer(&quiet(Command::new("taskkill").args(["/IM", EXE])).output());
+        let answer = quiet(
+            Command::new("/usr/bin/osascript")
+                .args(["-e", "tell application \"TikTok LIVE Studio\" to quit"]),
+        )
+        .output();
+        #[cfg(not(target_os = "macos"))]
+        let answer =
+            quiet(Command::new("taskkill").args(["/IM", "TikTok LIVE Studio.exe"])).output();
+        report::quit_answer(&answer);
+        let asked = answer.is_ok_and(|out| out.status.success());
         let asked_at = Instant::now();
-        let waited = || u64::try_from(asked_at.elapsed().as_millis()).ok();
-        while asked_at.elapsed() < QUIT_WAIT {
-            if !running() {
-                note(|facts| facts.quit_wait_ms = waited());
-                // Its helpers write nothing; a moment for the file to be closed.
-                std::thread::sleep(Duration::from_millis(500));
-                return Ok(());
+        let gone = |wait: Duration| {
+            let from = Instant::now();
+            while from.elapsed() < wait && !CANCELLED.load(Ordering::SeqCst) {
+                if !running() {
+                    // Its helpers write nothing; a moment for the file to be closed.
+                    std::thread::sleep(Duration::from_millis(500));
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
-            std::thread::sleep(Duration::from_millis(250));
-        }
+            false
+        };
+        let closed = (asked && gone(QUIT_WAIT)) || {
+            note(|facts| facts.asked_streamer = Some(true));
+            close();
+            gone(CLOSE_WAIT)
+        };
         note(|facts| {
-            facts.quit_wait_ms = waited();
-            facts.processes_left = Some(processes());
+            facts.quit_wait_ms = u64::try_from(asked_at.elapsed().as_millis()).ok();
+            facts.processes_left = (!closed).then(processes);
         });
-        Err("still_open".into())
+        if closed {
+            Ok(())
+        } else {
+            Err("still_open".into())
+        }
     }
 
     fn launch(&self, exe: Option<String>) -> bool {
@@ -253,12 +250,7 @@ impl Studio for Installed {
         }
         #[cfg(windows)]
         {
-            let Some(exe) = exe else { return false };
-            let mut command = Command::new(&exe);
-            if let Some(dir) = Path::new(&exe).parent() {
-                command.current_dir(dir);
-            }
-            quiet(&mut command).spawn().is_ok()
+            exe.is_some_and(|exe| win::open(&exe))
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -268,12 +260,25 @@ impl Studio for Installed {
     }
 }
 
+/// Writes a file and waits for the disk to have it: people switch the computer off right after LIVE
+/// Studio. None is left half written.
+fn write_through(path: &Path, text: &str) -> std::io::Result<()> {
+    let result = std::fs::File::create(path).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
 /// Writes the file whole: a copy beside it, read back, then renamed over it, so LIVE Studio's file
 /// is either as it was or as written, never half. The copy goes on any failure.
 fn write_file(path: &Path, doc: &Value) -> Result<(), String> {
     let text = serde_json::to_string(doc).map_err(|_| "write")?;
     let tmp = path.with_extension("json.overtok");
-    let result = std::fs::write(&tmp, &text)
+    let result = write_through(&tmp, &text)
         .and_then(|()| std::fs::read_to_string(&tmp))
         .map_err(report::io("write"))
         .and_then(|back| {
@@ -301,7 +306,7 @@ fn keep_copy(dir: &Path, doc: &Value) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let text = serde_json::to_string(doc).map_err(|_| "write")?;
-    std::fs::write(dir.join(format!("services-{stamp}.json")), text)
+    write_through(&dir.join(format!("services-{stamp}.json")), &text)
         .map_err(report::io("write"))?;
     let all = backups(dir);
     for old in all.iter().take(all.len().saturating_sub(BACKUPS_KEPT)) {
@@ -325,7 +330,7 @@ fn with_studio_closed(
     let exe = studio.exe_path();
     let was_running = studio.running();
     step("closing");
-    studio.quit()?;
+    studio.quit(&|| step("close"))?;
     let result = (|| {
         step(if copies.is_some() {
             "adding"
@@ -363,9 +368,11 @@ fn set_up(
 ) -> Result<bool, String> {
     let link = Link::of(url).ok_or("link")?;
     let id = new_id();
+    let room = fit::room();
+    note(|facts| facts.room = room);
     let fixed = RefCell::new(Vec::new());
     let open = with_studio_closed(studio, file, Some(copies), step, &|doc| {
-        scene::add_source(doc, url, canvas, &id)?;
+        scene::add_source(doc, url, canvas, &id, room)?;
         let cameras = cameras::count(doc);
         fixed.replace(cameras::straighten(doc));
         note(|facts| {
@@ -396,6 +403,17 @@ fn undo(
     })?;
     let _ = cameras::forget(cameras_file, link).map_err(report::io("write"));
     Ok(open)
+}
+
+/// The streamer left the setup while it waited for them to close LIVE Studio: closing it later on
+/// is no yes to the setup.
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Stops the wait for the streamer to close LIVE Studio, if there's one; the setup or undo then
+/// ends with `still_open`, nothing changed.
+#[tauri::command]
+pub fn live_studio_cancel() {
+    CANCELLED.store(true, Ordering::SeqCst);
 }
 
 /// One setup or undo at a time: a second click while one runs gets `busy`.
@@ -469,7 +487,8 @@ fn new_id() -> String {
     )
 }
 
-/// Where the setup is, for the dashboard's progress: `closing`, `adding` or `removing`, `opening`.
+/// Where the setup is, for the dashboard's progress: `closing`, `close` (the streamer has to close
+/// LIVE Studio), `adding` or `removing`, `opening`.
 fn step(app: &AppHandle, name: &str) {
     let _ = app.emit("live-studio-step", name);
 }
@@ -593,6 +612,8 @@ mod tests {
     struct Fake {
         running: Cell<bool>,
         quits: bool,
+        /// Windows won't let the app close it: the streamer does.
+        by_hand: bool,
         saves: Option<(PathBuf, Value)>,
         log: RefCell<Vec<String>>,
     }
@@ -602,6 +623,7 @@ mod tests {
             Fake {
                 running: Cell::new(running),
                 quits: true,
+                by_hand: false,
                 saves: None,
                 log: RefCell::default(),
             }
@@ -618,8 +640,11 @@ mod tests {
         fn exe_path(&self) -> Option<String> {
             self.running.get().then(|| "studio.exe".into())
         }
-        fn quit(&self) -> Result<(), String> {
+        fn quit(&self, close: &dyn Fn()) -> Result<(), String> {
             self.log.borrow_mut().push("quit".into());
+            if self.by_hand {
+                close();
+            }
             if !self.quits {
                 return Err("still_open".into());
             }
@@ -658,7 +683,7 @@ mod tests {
     }
 
     fn add(doc: &mut Value) -> Result<(), String> {
-        scene::add_source(doc, LINK, Canvas::Portrait, "new-1")
+        scene::add_source(doc, LINK, Canvas::Portrait, "new-1", None)
     }
 
     fn order(file: &Path) -> Value {
@@ -692,6 +717,24 @@ mod tests {
         assert_eq!(order(&file), serde_json::json!(["cam", "img", "new-1"]));
         assert_eq!(backups(&copies).len(), 1);
         assert!(!file.with_extension("json.overtok").exists());
+    }
+
+    #[test]
+    fn asks_the_streamer_to_close_a_live_studio_the_app_cant_and_carries_on() {
+        let (dir, file) = folder("byhand", &studio_file());
+        let mut fake = Fake::new(true);
+        fake.by_hand = true;
+        let steps = RefCell::new(Vec::new());
+        let open = with_studio_closed(
+            &fake,
+            &file,
+            Some(&dir.join("copies")),
+            &|s| steps.borrow_mut().push(s.to_string()),
+            &add,
+        );
+        assert_eq!(open, Ok(true));
+        assert_eq!(*steps.borrow(), ["closing", "close", "adding", "opening"]);
+        assert_eq!(order(&file), serde_json::json!(["cam", "new-1"]));
     }
 
     #[test]
@@ -848,6 +891,7 @@ mod real {
             "https://app.overtok.live/o/test",
             Canvas::Portrait,
             &new_id(),
+            fit::room(),
         )
         .unwrap();
         println!(
